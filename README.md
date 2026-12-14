@@ -3,17 +3,58 @@
 A browser-based **Mini T-Bar Processing Tool** for T-bar/CPT penetrometer
 data:
 
-1. Upload a `.cdf` export from the T-bar/CPT acquisition software (v2.51).
-   The `.cdf` contains pre-calibrated engineering-unit data (Pen in metres,
-   Tip in MPa, etc.) computed by the acquisition software itself, so no raw
-   sensor calibration is required here.
+1. Upload a `.cdf` export from the T-bar/CPT acquisition software (v2.51) —
+   the cyclic test, or any single test — and optionally the matching
+   **static test** `.cdf` as well. The `.cdf` contains pre-calibrated
+   engineering-unit data (Pen in metres, Tip in MPa, etc.) computed by the
+   acquisition software itself, so no raw sensor calibration is required.
 2. Report metadata and calibration/geometry forms pre-fill from the file's
    header section and stay fully editable.
-3. Two live previews — (qnT-bar or Su) vs Depth and vs Time — colour-coded
-   Initial / Cycle N / Final, with per-axis auto/min/max scale controls.
-4. Download the landscape **PDF lab report** — four plots across two pages
-   (Depth, Initial Push and Retraction Su, Time, and a Depth-vs-Data-Record
-   encoder QA plot) — and the auditable live-formula **Excel workbook**.
+3. Live previews of (qn,T-bar or Su) vs Depth and vs Time, Initial Push and
+   Retraction Su, and Depth vs Data Record, with per-axis auto/min/max scale
+   controls. With a static test loaded, combined **qn,T-bar and Su vs Depth**
+   plots show the static test (green), the cyclic test (blue) and its final
+   N cycles (red).
+4. Download the landscape **PDF lab report** and the auditable live-formula
+   **Excel workbook** (see *Reports* below).
+
+**Live app:** <https://minitbar.streamlit.app/> (passcode-gated), deployed
+from the `main` branch of
+<https://github.com/curtisisthedurell-collab/tbar-web-app>.
+
+## Processing options (sidebar)
+
+- **Air gap trim** — on by default when the file header has a
+  `Sample Start Depth (cm)`. Drops every sample shallower than that start
+  depth and zeroes depth there, so depth (and therefore the overburden
+  correction) is measured **below mudline**. Each file uses its own header
+  value, editable per file. Turn it off for a file that has already been
+  trimmed and re-zeroed by another tool, or depth would be cut twice.
+- **Smoothing** — optional centred moving average (odd window, default 5
+  points) of qn,T-bar, with Su following. Each push and pull stroke is
+  smoothed on its own, so the window never averages across a reversal.
+- **Trace colour** — cycle-colour-coded, single colour, or *Highlight last N
+  cycles* (default: last 5 in red).
+
+**Cycle counting** follows the rig and the `.cdf` `Cycle Quantity` header:
+one cycle per push-down stroke, so the initial penetration is cycle 1's push
+and the final withdrawal is the last cycle's pull (25 cycles for the sample
+cyclic test, 1 for the static test). "Last N cycles" means the rig's final N
+cycles, with the final withdrawal cut where it leaves the cycling zone.
+
+## Reports
+
+| | Single test | Static + cyclic |
+| --- | --- | --- |
+| **PDF** | 2 pages, *Cyclic T-Bar Test Report*: resistance vs Depth + Initial Push and Retraction Su; resistance vs Time + Depth vs Data Record | 3 pages, *Static and Cyclic T-Bar Test Report*: static + cyclic qn,T-bar and Su vs Depth; cyclic qn,T-bar and Su vs Time; cyclic Depth vs Data Record |
+| **Excel** | Raw Data, Metadata & Calibration, Derived Data, Formula Reference | adds Static Raw Data and Static Derived Data |
+
+The PDF title card records the **Depth Datum** (mudline / trim used) and the
+**Smoothing** applied. In the workbook every derived column is a live Excel
+formula: depth references a Depth Datum cell (`B17`, plus `B24` for the
+static test), smoothed columns are `AVERAGE()` formulas over each sample's
+window, and the cycle column uses the rig convention ("Cycle 1 push",
+"Cycle 1 pull", ...).
 
 **Privacy model:** uploads are parsed entirely in memory; nothing is written
 to the server disk and nothing persists between sessions. Access is gated by
@@ -26,8 +67,8 @@ a shared passcode (see below).
 | `web_app.py` | The Streamlit application (passcode gate, upload, forms, plots, downloads). |
 | `rdf_parser.py` | Parses `.cdf` files — the input format this app uses — from a path (`parse_cdf_file`) or in-memory bytes (`parse_cdf_bytes`, used by the web upload). |
 | `tbr_parser.py` | Shared `TbarDataset`/`SensorInfo` types used by both parsers, plus a legacy raw `.tbr` GEOTAC Sigma-1 / TBar-SI parser (`parse_tbr_file` / `parse_tbr_bytes`) kept for older raw-sensor exports — **not** used by the current `.cdf` upload flow in `web_app.py`. |
-| `tbr_calc.py` | Engineering-unit processing: depth zeroing, overburden correction, qn,T-bar, Su, and cycle detection. |
-| `tbar_plotting.py`, `tbar_pdf.py`, `tbar_excel.py` | Shared cycle-colour plotting helpers and the PDF/Excel report builders. |
+| `tbr_calc.py` | Engineering-unit processing: air-gap trim, depth zeroing, overburden correction, qn,T-bar, Su, moving-average smoothing, cycle detection and rig-convention cycle counting. |
+| `tbar_plotting.py`, `tbar_pdf.py`, `tbar_excel.py` | Shared plotting helpers (cycle colours, static + cyclic overlay) and the PDF/Excel report builders (single-test and combined). |
 | `requirements.txt` | Web-only dependencies (Streamlit, matplotlib, numpy, reportlab, openpyxl). |
 | `test_web_smoke.py` | Web-specific smoke tests (byte-parse parity + stream-based exports) against real `.cdf` sample files. |
 | `test_smoke.py` | Full engine regression suite (parser → calc → PDF/Excel export) against a real `.cdf` sample file. |
@@ -104,11 +145,15 @@ secret revokes everyone immediately.
 
 ## Updating later
 
-Edit any file here, then re-upload it to GitHub (the web UI lets you edit a
-file's contents directly, or delete + re-drag). Streamlit Cloud redeploys
-automatically on every commit.
+Commit changes on a branch, then merge into `main` and push. Streamlit
+Cloud redeploys automatically on every push to `main`, so anything merged
+there goes straight to the live app. (Editing a file in the GitHub web UI
+also works.)
 
 ## Tests
+
+`test_smoke.py` needs PyMuPDF for its PDF checks (`pip install pymupdf`; it
+is test-only, so not in `requirements.txt`).
 
 ```powershell
 C:\tbrwebvenv\Scripts\python.exe test_web_smoke.py   # web plumbing
@@ -119,4 +164,6 @@ Both print `... PASSED` on success. The engine suite hand-verifies depth /
 overburden / qnT-bar / Su against known values (including that an Nk Factor
 of 0 is rejected rather than silently substituted), and validates the PDF
 and Excel outputs structurally (including the live-formula corruption
-regression check).
+regression check). It also covers the air-gap trim (against the client's own
+trimmed-file counts), smoothing, rig cycle counting, the static + cyclic
+overlay, and the combined PDF and workbook.
