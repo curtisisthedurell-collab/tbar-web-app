@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import math
 import os
 import pathlib
 import re
@@ -137,13 +138,15 @@ def parse_uploaded(data: bytes, name: str):
 
 
 def _to_float(text):
+    """Plain finite number, or None for blank / unparseable / nan / inf."""
     text = (str(text) if text is not None else "").strip()
     if text == "":
         return None
     try:
-        return float(text)
+        value = float(text)
     except ValueError:
         return None
+    return value if math.isfinite(value) else None
 
 
 def seed_form_defaults(dataset, base_cal: CalibrationSettings) -> None:
@@ -176,18 +179,42 @@ def seed_form_defaults(dataset, base_cal: CalibrationSettings) -> None:
     st.session_state["trim_start_cm"] = float(start_cm) if start_cm else 0.0
 
 
-def read_calibration(base: CalibrationSettings) -> CalibrationSettings:
-    """Read calibration widgets, falling back to dataset-derived baseline."""
-    def f(key: str, fallback: float) -> float:
-        val = _to_float(st.session_state.get(key))
-        return val if val is not None else fallback
+# Calibration form fields: (session key, label, rule, rule text). Every field
+# must hold a plain number -- a typo must never silently fall back to the
+# file's header value while the report prints what was typed.
+_CAL_FIELDS = (
+    ("cal_tip_area", "Tip Area (mm²)", lambda v: v > 0, "greater than 0"),
+    ("cal_rod_diameter", "Rod Diameter (mm)", lambda v: v >= 0, "0 or more"),
+    ("cal_unit_weight", "Unit Weight (kN/m³)", lambda v: v >= 0, "0 or more"),
+    ("cal_nk", "Nk Factor", lambda v: v > 0, "greater than 0"),
+)
 
+
+def read_calibration() -> tuple:
+    """Read the calibration form. Returns (CalibrationSettings or None,
+    list of error messages); settings are None when any field is invalid."""
+    values, errors = {}, []
+    for key, label, ok, rule in _CAL_FIELDS:
+        raw = str(st.session_state.get(key, "") or "").strip()
+        value = _to_float(raw)
+        if raw == "":
+            errors.append(f"**{label}** is empty.")
+        elif value is None:
+            errors.append(
+                f"**{label}** must be a plain number (got “{raw}”). Use a dot "
+                "for decimals and no thousands separators, e.g. 10.5 or 2500."
+            )
+        elif not ok(value):
+            errors.append(f"**{label}** must be {rule} (got {value:g}).")
+        values[key] = value
+    if errors:
+        return None, errors
     return CalibrationSettings(
-        tip_area_mm2=f("cal_tip_area", base.tip_area_mm2),
-        rod_diameter_mm=f("cal_rod_diameter", base.rod_diameter_mm),
-        unit_weight_kn_m3=f("cal_unit_weight", base.unit_weight_kn_m3),
-        nk_factor=f("cal_nk", base.nk_factor),
-    )
+        tip_area_mm2=values["cal_tip_area"],
+        rod_diameter_mm=values["cal_rod_diameter"],
+        unit_weight_kn_m3=values["cal_unit_weight"],
+        nk_factor=values["cal_nk"],
+    ), []
 
 
 def _axis_limits(prefix: str):
@@ -444,10 +471,13 @@ if uploaded is not None:
 
     file_key = hashlib.sha256(data).hexdigest()
     if st.session_state.get("_file_key") != file_key:
+        # Seed the forms before their widgets are created later in this run.
+        # No st.rerun() here: a rerun before the sidebar is drawn makes
+        # Streamlit discard every not-yet-drawn widget's value (smoothing,
+        # colours, axis limits, the static start depth, ...).
         st.session_state["_file_key"] = file_key
-        st.session_state["source_filename"] = uploaded.name
         seed_form_defaults(dataset, base_cal)
-        st.rerun()
+    st.session_state["source_filename"] = uploaded.name
 
     if not dataset.timestamps:
         st.error("No sample rows found — is this a valid .cdf export?")
@@ -470,7 +500,13 @@ if uploaded is not None:
             disabled=not st.session_state.get("trim_on"),
         )
 
-if static_uploaded is not None:
+if uploaded is None:
+    # Forget the removed file, so adding it (or any file) back re-seeds the
+    # forms -- its widgets were not drawn meanwhile, so Streamlit dropped them.
+    st.session_state.pop("_file_key", None)
+if static_uploaded is None:
+    st.session_state.pop("_static_file_key", None)
+else:
     static_data = static_uploaded.getvalue()
     try:
         static_dataset, _ = parse_uploaded(static_data, static_uploaded.name)
@@ -481,10 +517,12 @@ if static_uploaded is not None:
         st.error("No sample rows found in the static file.")
         st.stop()
     static_key = hashlib.sha256(static_data).hexdigest()
-    if st.session_state.get("_static_file_key") != static_key:
-        # Seed the static start depth before its widget is created below.
-        # No st.rerun() here: rerunning before the report-metadata form is
-        # drawn would discard those widgets' values on the server.
+    if (st.session_state.get("_static_file_key") != static_key
+            or "static_trim_start_cm" not in st.session_state):
+        # Seed the static start depth before its widget is created below --
+        # also when Streamlit dropped it while the widget was hidden (e.g.
+        # the cyclic file was removed and re-added). No st.rerun() here:
+        # rerunning before the forms are drawn would discard their values.
         st.session_state["_static_file_key"] = static_key
         _s_cm = header_start_depth_cm(static_dataset)
         st.session_state["static_trim_start_cm"] = float(_s_cm) if _s_cm else 0.0
@@ -519,6 +557,21 @@ if dataset is not None and st.session_state.get("trim_on"):
         static_work = static_trim.dataset
 
 with st.sidebar:
+    st.subheader("Smoothing")
+    st.checkbox(
+        "Moving average on qn,T-bar / Su", value=False, key="smooth_on",
+        help="Centred moving average of qn,T-bar (Su follows, since it is "
+             "qn,T-bar / Nk). Each push and pull stroke is smoothed on its "
+             "own, so the window never averages across a reversal. Applies "
+             "to the previews, the PDF and the Excel workbook (which keeps "
+             "the unsmoothed columns alongside).",
+    )
+    st.number_input(
+        "Window (points, odd)", min_value=3, max_value=51, value=5, step=2,
+        key="smooth_window", disabled=not st.session_state.get("smooth_on"),
+    )
+
+with st.sidebar:
     st.divider()
     st.subheader("Logos (PDF footer)")
     st.caption(
@@ -540,20 +593,6 @@ with st.sidebar:
         [SERIES_SU, SERIES_QNT],
         horizontal=True,
         label_visibility="collapsed",
-    )
-    st.divider()
-    st.subheader("Smoothing")
-    st.checkbox(
-        "Moving average on qn,T-bar / Su", value=False, key="smooth_on",
-        help="Centred moving average of qn,T-bar (Su follows, since it is "
-             "qn,T-bar / Nk). Each push and pull stroke is smoothed on its "
-             "own, so the window never averages across a reversal. Applies "
-             "to the previews, the PDF and the Excel workbook (which keeps "
-             "the unsmoothed columns alongside).",
-    )
-    st.number_input(
-        "Window (points, odd)", min_value=3, max_value=51, value=5, step=2,
-        key="smooth_window", disabled=not st.session_state.get("smooth_on"),
     )
     st.divider()
     st.subheader("Trace colour")
@@ -714,18 +753,18 @@ with form_right:
 st.text_area("Comments", key="md_comments", height=68)
 
 # ---- Compute ----------------------------------------------------------------
-calibration = read_calibration(base_cal)
+calibration, _cal_errors = read_calibration()
+if calibration is None:
+    st.error(
+        "Please correct the Geometry & analysis form:\n\n"
+        + "\n".join(f"- {e}" for e in _cal_errors)
+    )
+    st.stop()
 if trim is not None:
     calibration.depth_datum_m = trim.mudline_pen_m
 if st.session_state.get("smooth_on"):
     _w = int(st.session_state.get("smooth_window") or 5)
     calibration.smoothing_window = _w if _w % 2 else _w + 1
-if calibration.nk_factor <= 0:
-    st.error(
-        f"Nk Factor must be greater than 0 (got {calibration.nk_factor:g}). "
-        "Please enter a valid value in the Geometry & analysis form."
-    )
-    st.stop()
 try:
     series = compute_series(work_dataset, calibration)
 except Exception as exc:
@@ -835,6 +874,9 @@ render_plot(plot_col_4, record_idx, series.depth_m, series.cycles,
 _company_logo = company_logo_file.getvalue() if company_logo_file is not None else _DEFAULT_COMPANY_LOGO
 _client_logo = client_logo_file.getvalue() if client_logo_file is not None else _DEFAULT_CLIENT_LOGO
 metadata = read_report_metadata(res_label, _company_logo, _client_logo)
+# Print the numbers actually used, not the raw text typed into the form.
+metadata.unit_weight_kn_m3 = f"{calibration.unit_weight_kn_m3:g}"
+metadata.nk_factor = f"{calibration.nk_factor:g}"
 if trim is not None and static_series is not None:
     _c_cm = f"{trim.mudline_pen_m * 100:g}"
     _s_cm = f"{static_trim.mudline_pen_m * 100:g}" if static_trim is not None else None

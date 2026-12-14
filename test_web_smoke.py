@@ -13,6 +13,10 @@ Smoke/regression tests for the WEB edition's upload plumbing, run headless:
      output: PDF magic header; xlsx that openpyxl can reopen with the
      expected four sheets and live formulas.
 
+  3. The Streamlit app itself (run headless with ``streamlit.testing``, the
+     file uploaders faked) keeps its settings when files are removed,
+     re-added or swapped, and rejects invalid calibration entries.
+
 ``test_smoke.py`` covers the engine's numeric correctness in depth; this
 file covers the web-specific plumbing (byte uploads, in-memory export
 streams).
@@ -157,6 +161,92 @@ def check_exports_via_streams(sample_path: str) -> None:
     )
 
 
+class _FakeUpload:
+    def __init__(self, name, data):
+        self.name, self._data, self.size = name, data, len(data)
+
+    def getvalue(self):
+        return self._data
+
+
+def check_app_session_flows() -> None:
+    """Drive web_app.py headless. Regression for settings being silently
+    reset when a file is removed, re-added or swapped (the static test was
+    then trimmed at 0 cm), and for typos in calibration fields silently
+    falling back to the header value."""
+    import streamlit as st
+    from streamlit.testing.v1 import AppTest
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(SAMPLES_DIR, "BNW_CSE_12_BC_01_static.cdf"), "rb") as f:
+        small = f.read()  # small file: fast reruns; content only matters per slot
+    files = {}
+
+    def fake_uploader(label, type=None, key=None, **kwargs):
+        entry = files.get(key or "cyclic")
+        return _FakeUpload(*entry) if entry else None
+
+    real_uploader = st.file_uploader
+    st.file_uploader = fake_uploader
+    try:
+        def app():
+            at = AppTest.from_file(os.path.join(here, "web_app.py"), default_timeout=300)
+            at.run()
+            return at
+
+        def static_msg(at):
+            return " ".join(m.value for m in at.success if "Static test" in m.value)
+
+        def ok(at):
+            assert not at.exception, [e.value for e in at.exception]
+            assert not at.error, [e.value for e in at.error]
+
+        # Remove the cyclic file and add it back: forms re-seeded, trim on.
+        files.clear(); files["cyclic"] = ("c.cdf", small)
+        at = app(); ok(at)
+        files.pop("cyclic"); at.run()
+        files["cyclic"] = ("c.cdf", small); at.run(); ok(at)
+        assert at.session_state["md_location"] == "Bonaccia NW - Clara SE"
+        assert at.session_state["trim_on"] is True
+        assert at.session_state["trim_start_cm"] == 10.0
+
+        # Remove the static file and add it back: still trimmed at 10 cm.
+        files["static_file"] = ("s.cdf", small); at.run(); ok(at)
+        files.pop("static_file"); at.run()
+        files["static_file"] = ("s.cdf", small); at.run(); ok(at)
+        assert "trimmed at 10 cm" in static_msg(at), static_msg(at)
+
+        # Swap the cyclic file (directly, and via remove + add): static trim
+        # and sidebar settings survive.
+        at.checkbox(key="smooth_on").check().run()
+        at.radio(key="trace_color_mode").set_value("Single colour").run()
+        files["cyclic"] = ("c2.cdf", small + b"\r\n"); at.run(); ok(at)
+        files.pop("cyclic"); at.run()
+        files["cyclic"] = ("c3.cdf", small + b"\r\n\r\n"); at.run(); ok(at)
+        assert "trimmed at 10 cm" in static_msg(at), static_msg(at)
+        assert at.session_state["smooth_on"] is True
+        assert at.session_state["trace_color_mode"] == "Single colour"
+
+        # Invalid calibration entries stop with a clear error, no fallback.
+        for key, bad, expect in [
+            ("cal_nk", "10,5", "plain number"), ("cal_nk", "", "empty"),
+            ("cal_tip_area", "0", "greater than 0"),
+            ("cal_unit_weight", "-7", "0 or more"), ("cal_rod_diameter", "nan", "plain number"),
+        ]:
+            at.text_input(key=key).input(bad).run()
+            msgs = " ".join(e.value for e in at.error)
+            assert expect in msgs, (key, bad, msgs)
+            assert not at.exception
+            at.text_input(key=key).input({"cal_nk": "11", "cal_tip_area": "2500",
+                                          "cal_unit_weight": "16",
+                                          "cal_rod_diameter": "16"}[key]).run()
+            ok(at)
+    finally:
+        st.file_uploader = real_uploader
+    print("[OK] app: settings survive file removal / re-adding / swapping; "
+          "invalid calibration rejected")
+
+
 def main():
     samples = sorted(glob.glob(os.path.join(SAMPLES_DIR, "*.cdf")))
     assert samples, f"no .cdf sample files found in {SAMPLES_DIR}"
@@ -164,6 +254,7 @@ def main():
     for sample in samples:
         check_dataset_parity(sample)
         check_exports_via_streams(sample)
+    check_app_session_flows()
 
     print("\nALL WEB SMOKE TESTS PASSED")
 
