@@ -22,6 +22,8 @@ from tbr_calc import (
     compute_series,
     detect_cycles,
     header_start_depth_cm,
+    last_cycles_range,
+    rig_cycle_count,
     trim_air_gap,
     turning_points,
 )
@@ -403,6 +405,7 @@ def main():
 
     check_air_gap_trim()
     check_smoothing()
+    check_rig_cycles_and_overlay()
 
     print("\nALL SMOKE TESTS PASSED")
 
@@ -529,6 +532,63 @@ def check_smoothing():
 
     print("[OK] smoothing: per-stroke 5-pt moving average, never crosses a "
           "reversal, Su follows qn,T-bar, Excel AVERAGE() columns consistent")
+
+
+CYCLIC_FILE = os.path.join(
+    os.path.dirname(__file__), "samples", "BNW_CSE_12_BC_01_cyclic.cdf"
+)
+
+
+def check_rig_cycles_and_overlay():
+    """Cycle count matches the header 'Cycle Quantity' (one per push-down),
+    "last N cycles" covers the right samples, and the static + cyclic
+    overlay plot renders."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from tbar_plotting import plot_static_cyclic_overlay
+
+    def trimmed_series(path):
+        ds = parse_cdf_file(path)
+        cal = CalibrationSettings.from_dataset(ds)
+        cal.depth_datum_m = 0.10
+        return ds, compute_series(trim_air_gap(ds, 0.10).dataset, cal)
+
+    static_ds, static = trimmed_series(SAMPLE_FILE)
+    cyclic_ds, cyclic = trimmed_series(CYCLIC_FILE)
+    assert rig_cycle_count(static.depth_m) == int(static_ds.header_get("Cycle Quantity")) == 1
+    assert rig_cycle_count(cyclic.depth_m) == int(cyclic_ds.header_get("Cycle Quantity")) == 25
+
+    # A static test has no repeated cycling, so nothing to highlight.
+    assert last_cycles_range(static.depth_m, 5) is None
+    assert last_cycles_range(cyclic.depth_m, 0) is None
+
+    start, end = last_cycles_range(cyclic.depth_m, 5)
+    d = cyclic.depth_m
+    # Starts at a cycle top (the 21st push-down) ...
+    assert 0.09 < d[start] < 0.11, d[start]
+    downs_after = sum(
+        1 for a, b in zip(turning_points(d), turning_points(d)[1:])
+        if a >= start and d[b] > d[a]
+    )
+    assert downs_after == 5, downs_after
+    # ... and stops where the final withdrawal leaves the cycling zone,
+    # well before the trace returns to the surface.
+    assert 0.09 < d[end] < 0.11 and end < len(d) - 20, (d[end], end, len(d))
+    # Asking for more cycles than exist highlights from the first push.
+    assert last_cycles_range(d, 99)[0] == 0
+
+    fig, ax = plt.subplots()
+    plot_static_cyclic_overlay(ax, static.qnt_mpa, static.depth_m,
+                               cyclic.qnt_mpa, cyclic.depth_m,
+                               highlight_last_n_cycles=5)
+    labels = [t.get_text() for t in ax.get_legend().get_texts()]
+    assert labels == ["Static test", "Cyclic test", "Final 5 cycles"], labels
+    assert len(ax.lines) == 3
+    plt.close(fig)
+
+    print("[OK] cycles: rig count matches header (1 static, 25 cyclic), final "
+          "5 cycles range correct, static + cyclic overlay renders")
 
 
 if __name__ == "__main__":

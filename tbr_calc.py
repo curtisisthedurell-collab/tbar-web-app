@@ -537,3 +537,66 @@ def trim_air_gap(dataset: TbarDataset, start_depth_m: float) -> TrimResult:
         original_count=n,
         removed_count=n - len(keep),
     )
+
+
+# ---------------------------------------------------------------------------
+# Rig cycle convention
+# ---------------------------------------------------------------------------
+#
+# The acquisition rig (and the .cdf "Cycle Quantity" header) counts one
+# cycle per push-down stroke, each followed by its pull-up: cycle 1 is the
+# initial penetration plus the first withdrawal, and the last cycle's pull-up
+# is the final withdrawal. ``detect_cycles`` labels segments differently
+# (Initial / pull+push "Cycle N" pairs / Final), which yields one fewer
+# numbered cycle -- these helpers give the rig-convention view.
+
+def _strokes(depth_m: Sequence[float]) -> List[tuple]:
+    """(start_idx, end_idx, direction) per monotonic stroke; direction is
+    +1 for a push-down (depth increasing) and -1 for a pull-up."""
+    tps = turning_points(depth_m)
+    return [
+        (a, b, 1 if depth_m[b] > depth_m[a] else -1)
+        for a, b in zip(tps, tps[1:])
+        if depth_m[b] != depth_m[a]
+    ]
+
+
+def rig_cycle_count(depth_m: Sequence[float]) -> int:
+    """Number of cycles as the rig counts them: one per push-down stroke."""
+    return sum(1 for _a, _b, d in _strokes(depth_m) if d > 0)
+
+
+def last_cycles_range(
+    depth_m: Sequence[float], n: int
+) -> Optional[tuple]:
+    """Inclusive (start_idx, end_idx) of the last ``n`` rig cycles -- e.g.
+    the "Failure - Final 5 Cycles" highlight.
+
+    The range runs from the start of the n-th-last push-down to the end of
+    the last pull-up. That last pull-up is the final withdrawal, which keeps
+    going to the surface; it is cut where it rises above the shallowest
+    cycle top, so only the part inside the cycling zone is included.
+
+    Returns None when there is nothing to highlight: ``n`` < 1, or a single
+    push-and-pull test (static) with no repeated cycling.
+    """
+    if n < 1:
+        return None
+    strokes = _strokes(depth_m)
+    downs = [i for i, (_a, _b, d) in enumerate(strokes) if d > 0]
+    if len(downs) < 2:
+        return None
+    first_down = downs[max(len(downs) - n, 0)]
+    start = strokes[first_down][0]
+    end = strokes[-1][1]
+    # Cycle tops: the turning points that end an interior pull-up.
+    tops = [depth_m[b] for (_a, b, d) in strokes[:-1] if d < 0]
+    last_a, last_b, last_d = strokes[-1]
+    if tops and last_d < 0:
+        top = min(tops)
+        end = last_a
+        for i in range(last_a, last_b + 1):
+            if depth_m[i] < top:
+                break
+            end = i
+    return start, end

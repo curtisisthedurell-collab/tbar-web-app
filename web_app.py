@@ -44,16 +44,19 @@ from matplotlib.ticker import MultipleLocator
 import streamlit as st
 
 from rdf_parser import parse_cdf_bytes
+import dataclasses
+
 from tbr_calc import (
     CalibrationSettings,
     compute_series,
     header_start_depth_cm,
     initial_withdrawal_end_index,
+    rig_cycle_count,
     trim_air_gap,
 )
 from tbar_excel import build_excel
 from tbar_pdf import DEPTH_TICK_STEP_M, PlotAxisScale, ReportMetadata, build_pdf
-from tbar_plotting import plot_series_by_cycle
+from tbar_plotting import plot_series_by_cycle, plot_static_cyclic_overlay
 
 APP_TITLE = "Mini T-Bar Processing Tool"
 
@@ -332,6 +335,35 @@ def render_plot(container, x_values, y_values, cycles, xlabel, ylabel, title,
     plt.close(fig)
 
 
+def render_combined_plot(container, static_x, static_depth, cyclic_x,
+                         cyclic_depth, xlabel, title, scale: PlotAxisScale,
+                         highlight_last_n_cycles, highlight_color,
+                         linewidth: float) -> None:
+    """Static (green) + cyclic (blue) vs depth, last N cycles highlighted.
+    Only the depth (Y) limits of ``scale`` are applied: the X axis differs
+    between the qn,T-bar and Su plots, so it is always automatic."""
+    fig, ax = plt.subplots(figsize=(5.2, 4.3), dpi=130)
+    plot_static_cyclic_overlay(
+        ax, static_x, static_depth, cyclic_x, cyclic_depth,
+        highlight_last_n_cycles=highlight_last_n_cycles,
+        highlight_color=highlight_color, linewidth=linewidth,
+    )
+    ax.axvline(0, color="#8a96a1", linewidth=0.6, zorder=1)
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel("Depth (m)")
+    ax.set_title(title)
+    ax.yaxis.set_major_locator(MultipleLocator(DEPTH_TICK_STEP_M))
+    _style_axes(ax)
+    if not scale.y_auto and scale.y_min is not None and scale.y_max is not None:
+        lo, hi = sorted((scale.y_min, scale.y_max))
+        ax.set_ylim(hi, lo)
+    else:
+        ax.invert_yaxis()
+    fig.tight_layout()
+    container.pyplot(fig, use_container_width=True)
+    plt.close(fig)
+
+
 # ---------------------------------------------------------------------------
 # Page setup and main flow
 # ---------------------------------------------------------------------------
@@ -357,11 +389,22 @@ st.caption("Mini T-Bar Processing — Web Edition")
 
 # ---- Sidebar: upload, plotted series, axis scales -------------------------
 with st.sidebar:
-    st.subheader("Data file")
-    uploaded = st.file_uploader("Upload a .cdf export", type=["cdf"])
+    st.subheader("Data files")
+    uploaded = st.file_uploader(
+        "Cyclic test .cdf (or any single test)", type=["cdf"],
+        help="The main test: drives the forms, all four single-test plots, "
+             "the PDF and the Excel workbook.",
+    )
+    static_uploaded = st.file_uploader(
+        "Static test .cdf (optional)", type=["cdf"], key="static_file",
+        help="A full up-and-down static stroke from the same location. When "
+             "added, it is overlaid in green on combined qn,T-bar and Su vs "
+             "depth plots alongside the cyclic test.",
+    )
 
 dataset = None
 base_cal = None
+static_dataset = None
 
 if uploaded is not None:
     data = uploaded.getvalue()
@@ -393,21 +436,57 @@ if uploaded is not None:
                  "that has already been trimmed and re-zeroed.",
         )
         st.number_input(
-            "Mudline / start depth (cm)", min_value=0.0, max_value=500.0,
+            "Mudline / start depth (cm)" + (" — cyclic" if static_uploaded else ""),
+            min_value=0.0, max_value=500.0,
             step=0.5, format="%g", key="trim_start_cm",
             disabled=not st.session_state.get("trim_on"),
         )
 
-# The dataset actually processed: the raw file, or its air-gap-trimmed copy.
+if static_uploaded is not None:
+    static_data = static_uploaded.getvalue()
+    try:
+        static_dataset, _ = parse_uploaded(static_data, static_uploaded.name)
+    except Exception as exc:
+        st.error(f"Could not parse the static file:\n\n{exc}")
+        st.stop()
+    if not static_dataset.timestamps:
+        st.error("No sample rows found in the static file.")
+        st.stop()
+    static_key = hashlib.sha256(static_data).hexdigest()
+    if st.session_state.get("_static_file_key") != static_key:
+        st.session_state["_static_file_key"] = static_key
+        _s_cm = header_start_depth_cm(static_dataset)
+        st.session_state["static_trim_start_cm"] = float(_s_cm) if _s_cm else 0.0
+        st.rerun()
+    if dataset is not None:
+        with st.sidebar:
+            st.number_input(
+                "Mudline / start depth (cm) — static",
+                min_value=0.0, max_value=500.0, step=0.5, format="%g",
+                key="static_trim_start_cm",
+                disabled=not st.session_state.get("trim_on"),
+                help="Pre-filled from the static file's own header.",
+            )
+
+# The datasets actually processed: the raw files, or air-gap-trimmed copies.
 work_dataset = dataset
 trim = None
+static_work = static_dataset
+static_trim = None
 if dataset is not None and st.session_state.get("trim_on"):
     try:
         trim = trim_air_gap(dataset, float(st.session_state["trim_start_cm"]) / 100.0)
+        if static_dataset is not None:
+            static_trim = trim_air_gap(
+                static_dataset,
+                float(st.session_state.get("static_trim_start_cm") or 0.0) / 100.0,
+            )
     except ValueError as exc:
         st.error(f"Air-gap trim failed: {exc}")
         st.stop()
     work_dataset = trim.dataset
+    if static_trim is not None:
+        static_work = static_trim.dataset
 
 with st.sidebar:
     st.divider()
@@ -545,7 +624,8 @@ if dataset is None:
         "and the auditable Excel workbook."
     )
     st.markdown(
-        "1. **Upload** a T-Bar `.cdf` export (pre-calibrated engineering units)\n"
+        "1. **Upload** a T-Bar `.cdf` export (pre-calibrated engineering units) "
+        "— optionally add the **static test** too, to overlay it on the cyclic test\n"
         "2. Review/edit the **metadata** and **geometry** forms\n"
         "3. Toggle **qn,T-bar / Su** and adjust **axis scales** as needed\n"
         "4. **Download** the PDF report and/or Excel workbook"
@@ -565,6 +645,14 @@ if trim is not None:
     )
 else:
     st.caption("Air gap not trimmed — depth is measured from the first sample.")
+if static_dataset is not None:
+    _msg = (f"Static test **{static_uploaded.name}** — "
+            f"{len(static_dataset.timestamps):,} samples")
+    if static_trim is not None:
+        _msg += (f"; air gap trimmed at {static_trim.mudline_pen_m * 100:g} cm "
+                 f"({static_trim.removed_count:,} removed, "
+                 f"{len(static_work.timestamps):,} remain)")
+    st.success(_msg + ". Shown with the cyclic test on the combined plots below.")
 if st.session_state.get("smooth_on"):
     st.caption(
         f"Smoothing: {st.session_state.get('smooth_window')}-point moving "
@@ -614,6 +702,20 @@ except Exception as exc:
     st.error(f"Calculation failed: {exc}")
     st.stop()
 
+# Static test: same probe geometry, Nk and smoothing as the cyclic test,
+# depth zeroed at its own mudline.
+static_series = None
+if static_work is not None:
+    static_cal = dataclasses.replace(
+        calibration,
+        depth_datum_m=static_trim.mudline_pen_m if static_trim is not None else None,
+    )
+    try:
+        static_series = compute_series(static_work, static_cal)
+    except Exception as exc:
+        st.error(f"Static test calculation failed: {exc}")
+        st.stop()
+
 values, res_label = (
     ((series.su_kpa, "Undrained Shear Strength, Su (kPa)") if series_choice == SERIES_SU
      else (series.qnt_mpa, "qn,T-bar (MPa)"))
@@ -622,7 +724,7 @@ depth_scale, time_scale, qa_scale = read_plot_scales()
 
 # ---- Summary metrics + live previews ---------------------------------------
 max_depth_m = max(series.depth_m) if series.depth_m else 0.0
-n_cycles = sum(1 for seg in series.cycles if seg.kind == "cycle")
+n_cycles = rig_cycle_count(series.depth_m)
 max_tilt = None
 tilt_vals = [v for v in work_dataset.extra_columns.get("combined_tilt_deg", [])
              if v is not None]
@@ -633,11 +735,40 @@ m1, m2, m3, m4 = st.columns(4)
 m1.metric("Samples", f"{len(work_dataset.timestamps):,}")
 m2.metric("Max penetration" + (" (BML)" if trim is not None else ""),
           f"{max_depth_m:.3f} m")
-m3.metric("Remolding cycles", n_cycles)
+m3.metric(
+    "Cycles", n_cycles,
+    help="Counted the way the rig counts them: one per push-down stroke, "
+         "so the initial penetration is cycle 1 and the final withdrawal "
+         "is the last cycle's pull-up. Should match the file header's "
+         f"'Cycle Quantity' ({dataset.header_get('Cycle Quantity', default='n/a')}).",
+)
 if max_tilt is not None:
     m4.metric("Max combined tilt", f"{max_tilt:.1f}°")
 else:
     m4.metric("Nk Factor", f"{calibration.nk_factor:g}")
+
+if static_series is not None:
+    st.subheader("Static and cyclic tests")
+    st.caption(
+        "Static test in green, cyclic test in blue"
+        + (f", final {highlight_last_n_cycles} cycles of the cyclic test in "
+           "the highlight colour" if highlight_last_n_cycles else "")
+        + ". Depth axis limits follow the Depth plot settings."
+    )
+    comb_1, comb_2 = st.columns(2)
+    render_combined_plot(
+        comb_1, static_series.qnt_mpa, static_series.depth_m,
+        series.qnt_mpa, series.depth_m, "qn,T-bar (MPa)",
+        "qn,T-bar vs Depth", depth_scale, highlight_last_n_cycles,
+        highlight_color, lw_depth,
+    )
+    render_combined_plot(
+        comb_2, static_series.su_kpa, static_series.depth_m,
+        series.su_kpa, series.depth_m, "Undrained Shear Strength, Su (kPa)",
+        "Undrained Shear Strength, Su vs Depth", depth_scale,
+        highlight_last_n_cycles, highlight_color, lw_depth,
+    )
+    st.subheader("Cyclic test")
 
 plot_col_1, plot_col_2 = st.columns(2)
 _title_label = re.sub(r'\s*\([^)]*\)', '', res_label).strip()

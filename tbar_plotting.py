@@ -24,7 +24,7 @@ from typing import List, Optional, Sequence
 
 from matplotlib.lines import Line2D
 
-from tbr_calc import CycleSegment
+from tbr_calc import CycleSegment, last_cycles_range
 
 # Distinct colors for "Initial" and "Final" (bookend segments).
 INITIAL_COLOR = "#1f4e79"  # dark blue
@@ -100,11 +100,12 @@ def plot_series_by_cycle(
 
     ``highlight_last_n_cycles``, when given (and greater than zero), takes
     precedence over both of the above: the whole trace is drawn in
-    ``single_color`` (or a default) as a base layer, then the last N "cycle"
-    segments (the final remolding pull/push round trips) are redrawn on top
-    in ``highlight_color``, slightly thicker, so the peak (initial push) and
-    the remolded/softened tail are both visible at a glance against a busy
-    stack of overlapping traces.
+    ``single_color`` (or a default) as a base layer, then the last N cycles
+    (rig convention, see :func:`tbr_calc.last_cycles_range`) are redrawn on
+    top in ``highlight_color``, slightly thicker, so the peak (initial push)
+    and the remolded/softened tail are both visible at a glance against a
+    busy stack of overlapping traces. Highlighting assumes ``y_values`` is
+    depth (it is only used on vs-Depth plots).
     """
     if highlight_last_n_cycles is not None and highlight_last_n_cycles > 0:
         _plot_with_highlighted_tail(
@@ -194,31 +195,16 @@ def _plot_with_highlighted_tail(
         ax.plot(bx, by, color=base_color, linewidth=linewidth,
                 solid_capstyle="round", zorder=2)
 
-    cycle_segs = [seg for seg in cycles if seg.kind == "cycle"]
-    tail_segs = cycle_segs[-n:] if cycle_segs else []
+    tail = last_cycles_range(list(y_values), n)
 
     handles = []
     labels_seen = []
-    if tail_segs:
+    if tail:
         handles.append(Line2D([], [], color=base_color, linewidth=linewidth))
         labels_seen.append("Trace")
-
-    for seg in tail_segs:
-        start = seg.start_idx
-        end = min(seg.end_idx + 1, len(x_values) - 1)  # +1 sample overlap
-        xs = x_values[start:end + 1]
-        ys = y_values[start:end + 1]
-        pts = [(x, y) for x, y in zip(xs, ys) if x is not None and y is not None]
-        if not pts:
-            continue
-        px = [p[0] for p in pts]
-        py = [p[1] for p in pts]
-        ax.plot(px, py, color=highlight_color, linewidth=linewidth * 1.4,
-                 solid_capstyle="round", zorder=5)
-
-    if tail_segs:
+        draw_tail(ax, x_values, y_values, tail, highlight_color, linewidth * 1.4)
         handles.append(Line2D([], [], color=highlight_color, linewidth=linewidth * 1.4))
-        labels_seen.append(f"Last {len(tail_segs)} cycle{'s' if len(tail_segs) != 1 else ''}")
+        labels_seen.append(f"Last {n} cycle{'s' if n != 1 else ''}")
 
     if show_legend and handles:
         kwargs = dict(
@@ -228,3 +214,62 @@ def _plot_with_highlighted_tail(
         if legend_kwargs:
             kwargs.update(legend_kwargs)
         ax.legend(handles, labels_seen, **kwargs)
+
+
+def draw_tail(ax, x_values, y_values, tail, color, linewidth, zorder=5) -> None:
+    """Draw samples ``tail[0]..tail[1]`` (inclusive) of the trace on top."""
+    start, end = tail
+    pts = [
+        (x, y) for x, y in zip(x_values[start:end + 1], y_values[start:end + 1])
+        if x is not None and y is not None
+    ]
+    if pts:
+        ax.plot([p[0] for p in pts], [p[1] for p in pts], color=color,
+                linewidth=linewidth, solid_capstyle="round", zorder=zorder)
+
+
+# Colours for the static + cyclic overlay (after the client's example report).
+STATIC_COLOR = "#2bb52b"   # green
+CYCLIC_COLOR = "#1565c0"   # blue
+
+
+def plot_static_cyclic_overlay(
+    ax,
+    static_x: Optional[Sequence[float]],
+    static_depth: Optional[Sequence[float]],
+    cyclic_x: Sequence[float],
+    cyclic_depth: Sequence[float],
+    highlight_last_n_cycles: Optional[int] = 5,
+    highlight_color: str = "#ff0000",
+    linewidth: float = 1.2,
+    static_color: str = STATIC_COLOR,
+    cyclic_color: str = CYCLIC_COLOR,
+    legend_kwargs: Optional[dict] = None,
+) -> None:
+    """Static test (green) and cyclic test (blue) on one vs-Depth axes, with
+    the last N cycles of the cyclic test redrawn on top in red -- the layout
+    of the client's "T-Bar Static and Cyclic Test" example. The static trace
+    is optional so the same plot works before a static file is loaded."""
+    handles, labels = [], []
+    line, = ax.plot(cyclic_x, cyclic_depth, color=cyclic_color,
+                    linewidth=linewidth, solid_capstyle="round", zorder=2)
+    if static_x is not None and static_depth is not None:
+        s_line, = ax.plot(static_x, static_depth, color=static_color,
+                          linewidth=linewidth * 1.15, solid_capstyle="round",
+                          zorder=3)
+        handles.append(s_line)
+        labels.append("Static test")
+    handles.append(line)
+    labels.append("Cyclic test")
+    tail = (last_cycles_range(list(cyclic_depth), highlight_last_n_cycles)
+            if highlight_last_n_cycles else None)
+    if tail:
+        draw_tail(ax, cyclic_x, cyclic_depth, tail, highlight_color, linewidth * 1.4)
+        handles.append(Line2D([], [], color=highlight_color, linewidth=linewidth * 1.4))
+        n = highlight_last_n_cycles
+        labels.append(f"Final {n} cycle{'s' if n != 1 else ''}")
+    kwargs = dict(loc="best", fontsize=7, framealpha=0.9, borderpad=0.6,
+                  handlelength=1.6)
+    if legend_kwargs:
+        kwargs.update(legend_kwargs)
+    ax.legend(handles, labels, **kwargs)
