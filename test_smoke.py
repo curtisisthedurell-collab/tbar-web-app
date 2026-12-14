@@ -407,6 +407,7 @@ def main():
     check_smoothing()
     check_rig_cycles_and_overlay()
     check_combined_pdf()
+    check_combined_excel()
 
     print("\nALL SMOKE TESTS PASSED")
 
@@ -627,6 +628,80 @@ def check_combined_pdf():
     assert "Mudline at 10 cm" in doc[0].get_text()
     print("[OK] combined pdf: 3 pages, 'STATIC AND CYCLIC' title, 2/2/1 plots, "
           "no form fields")
+
+
+def check_combined_excel():
+    """Workbook with a static test: extra Static Raw/Derived sheets whose
+    live formulas use the shared geometry cells and the static datum cell;
+    cycle column uses the rig convention."""
+    import io
+    from openpyxl import load_workbook
+    from tbar_excel import (
+        CALC_SHEET, CAL_STATIC_DEPTH_DATUM_CELL, DERIVED_SHEET,
+        DERIVED_TABLE_FIRST_DATA_ROW, RAW_SHEET, RAW_TABLE_FIRST_DATA_ROW,
+        STATIC_DERIVED_SHEET, STATIC_RAW_SHEET,
+    )
+
+    def prep(path, window=5):
+        ds = parse_cdf_file(path)
+        cal = CalibrationSettings.from_dataset(ds)
+        cal.depth_datum_m = 0.10
+        cal.smoothing_window = window
+        t = trim_air_gap(ds, 0.10).dataset
+        return t, cal, compute_series(t, cal)
+
+    c_ds, c_cal, c_series = prep(CYCLIC_FILE)
+    s_ds, s_cal, s_series = prep(SAMPLE_FILE)
+    md = ReportMetadata(source_filename="cyclic.cdf", static_source_filename="static.cdf",
+                        depth_datum="Mudline at 10 cm (cyclic)",
+                        static_depth_datum="Mudline at 10 cm (static)")
+    buf = io.BytesIO()
+    build_excel(buf, c_ds, md, c_cal, c_series, s_ds, s_cal, s_series)
+    wb = load_workbook(io.BytesIO(buf.getvalue()))
+    assert wb.sheetnames == [RAW_SHEET, CALC_SHEET, DERIVED_SHEET, STATIC_RAW_SHEET,
+                             STATIC_DERIVED_SHEET, "Formula Reference"], wb.sheetnames
+
+    calc = wb[CALC_SHEET]
+    assert calc["B11"].value == "static.cdf"
+    assert approx(calc[CAL_STATIC_DEPTH_DATUM_CELL].value, 0.10)
+    assert wb[STATIC_RAW_SHEET]["B10"].value == "Mudline at 10 cm (static)"
+
+    raw, der = wb[STATIC_RAW_SHEET], wb[STATIC_DERIVED_SHEET]
+    n = len(s_ds.timestamps)
+    assert raw.cell(row=RAW_TABLE_FIRST_DATA_ROW + n - 1, column=1).value == n
+    assert raw.cell(row=RAW_TABLE_FIRST_DATA_ROW + n, column=1).value is None
+    assert der.cell(row=DERIVED_TABLE_FIRST_DATA_ROW + n - 1, column=1).value == n
+
+    # Static depth formula points at the static raw sheet and static datum.
+    d2 = der["D2"].value
+    assert f"'{STATIC_RAW_SHEET}'!$C$" in d2 and "$B$24" in d2, d2
+    # Hand-evaluate the static formula chain at its deepest sample.
+    i = s_series.depth_m.index(max(s_series.depth_m))
+    depth = s_ds.position_raw[i] - 0.10
+    ratio = s_cal.rod_area_m2 / s_cal.projected_area_m2
+    qn = s_ds.load_raw[i] - s_cal.unit_weight_kn_m3 * depth * ratio / 1000.0
+    assert approx(depth, s_series.depth_m[i]) and approx(qn, s_series.qnt_unsmoothed_mpa[i])
+    lo, hi = s_series.smoothing_windows[i]
+    r = DERIVED_TABLE_FIRST_DATA_ROW + i
+    assert der[f"J{r}"].value == (
+        f"=AVERAGE(G{DERIVED_TABLE_FIRST_DATA_ROW + lo}:G{DERIVED_TABLE_FIRST_DATA_ROW + hi})"
+    )
+
+    # Rig-convention cycle column on both derived sheets.
+    cyc = wb[DERIVED_SHEET]
+    last = DERIVED_TABLE_FIRST_DATA_ROW + len(c_ds.timestamps) - 1
+    assert cyc["I1"].value == "Cycle (rig count)"
+    assert cyc["I2"].value == "Cycle 1 push" and cyc[f"I{last}"].value == "Cycle 25 pull"
+    assert der["I2"].value == "Cycle 1 push"
+    assert der[f"I{DERIVED_TABLE_FIRST_DATA_ROW + n - 1}"].value == "Cycle 1 pull"
+
+    # Without a static test the workbook keeps its original four sheets.
+    buf = io.BytesIO()
+    build_excel(buf, c_ds, md, c_cal, c_series)
+    assert len(load_workbook(io.BytesIO(buf.getvalue())).sheetnames) == 4
+
+    print("[OK] combined excel: static raw/derived sheets with live formulas on "
+          "the static datum cell, rig-convention cycle column")
 
 
 if __name__ == "__main__":

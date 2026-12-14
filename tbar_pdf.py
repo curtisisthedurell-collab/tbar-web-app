@@ -92,6 +92,9 @@ class ReportMetadata:
     depth_datum: str = ""
     # Smoothing applied to qn,T-bar / Su, e.g. "5-pt moving avg" or "None".
     smoothing: str = ""
+    # Static test (combined report / workbook only).
+    static_source_filename: str = ""
+    static_depth_datum: str = ""
 
     # Optional logos (raw PNG/JPG/GIF bytes). When supplied they are drawn
     # in the PDF footer: company logo on the left, client logo on the right.

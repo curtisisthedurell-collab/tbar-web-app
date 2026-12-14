@@ -294,7 +294,9 @@ def build_combined_pdf_bytes(metadata, cyclic, static, depth_scale, time_scale,
     return buf.getvalue()
 
 
-def build_excel_bytes(dataset, metadata, calibration, series) -> bytes:
+def build_excel_bytes(dataset, metadata, calibration, series,
+                      static_dataset=None, static_calibration=None,
+                      static_series=None) -> bytes:
     buf = io.BytesIO()
     build_excel(
         output_path=buf,
@@ -302,6 +304,9 @@ def build_excel_bytes(dataset, metadata, calibration, series) -> bytes:
         metadata=metadata,
         calibration=calibration,
         series=series,
+        static_dataset=static_dataset,
+        static_calibration=static_calibration,
+        static_series=static_series,
     )
     return buf.getvalue()
 
@@ -730,6 +735,7 @@ except Exception as exc:
 # Static test: same probe geometry, Nk and smoothing as the cyclic test,
 # depth zeroed at its own mudline.
 static_series = None
+static_cal = None
 if static_work is not None:
     static_cal = dataclasses.replace(
         calibration,
@@ -844,6 +850,14 @@ elif trim is not None:
     )
 else:
     metadata.depth_datum = "First sample (air gap not trimmed)"
+if static_series is not None:
+    metadata.static_source_filename = static_uploaded.name
+    metadata.static_depth_datum = (
+        f"Mudline at {static_trim.mudline_pen_m * 100:g} cm (air gap trimmed, "
+        f"{static_trim.removed_count:,} of {static_trim.original_count:,} "
+        "samples removed)" if static_trim is not None
+        else "First sample (air gap not trimmed)"
+    )
 metadata.smoothing = (
     f"{calibration.smoothing_window}-pt moving avg"
     if calibration.smoothing_window > 1 else "None"
@@ -887,7 +901,8 @@ try:
 except Exception as exc:
     st.error(f"PDF export failed: {exc}")
 try:
-    xlsx_bytes = build_excel_bytes(work_dataset, metadata, calibration, series)
+    xlsx_bytes = build_excel_bytes(work_dataset, metadata, calibration, series,
+                                   static_work, static_cal, static_series)
 except Exception as exc:
     st.error(f"Excel export failed: {exc}")
 

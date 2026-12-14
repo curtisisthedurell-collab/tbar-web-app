@@ -600,3 +600,24 @@ def last_cycles_range(
                 break
             end = i
     return start, end
+
+
+def rig_cycle_labels(depth_m: Sequence[float]) -> List[str]:
+    """Per-sample label in the rig convention: "Cycle k push" for the k-th
+    push-down stroke and "Cycle k pull" for the pull-up that follows it.
+    A turning-point sample belongs to the stroke that ends there (it is
+    that stroke's extreme). Samples on a flat run between strokes keep the
+    previous label."""
+    n = len(depth_m)
+    labels = [""] * n
+    k = 0
+    for a, b, d in _strokes(depth_m):
+        if d > 0:
+            k += 1
+        text = f"Cycle {max(k, 1)} {'push' if d > 0 else 'pull'}"
+        for i in range(a if a == 0 else a + 1, b + 1):
+            labels[i] = text
+    for i in range(1, n):
+        if not labels[i]:
+            labels[i] = labels[i - 1]
+    return labels
