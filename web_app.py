@@ -55,7 +55,13 @@ from tbr_calc import (
     trim_air_gap,
 )
 from tbar_excel import build_excel
-from tbar_pdf import DEPTH_TICK_STEP_M, PlotAxisScale, ReportMetadata, build_pdf
+from tbar_pdf import (
+    DEPTH_TICK_STEP_M,
+    PlotAxisScale,
+    ReportMetadata,
+    build_combined_pdf,
+    build_pdf,
+)
 from tbar_plotting import plot_series_by_cycle, plot_static_cyclic_overlay
 
 APP_TITLE = "Mini T-Bar Processing Tool"
@@ -271,6 +277,23 @@ def build_pdf_bytes(metadata, series, values, depth_scale, time_scale, qa_scale,
     return buf.getvalue()
 
 
+def build_combined_pdf_bytes(metadata, cyclic, static, depth_scale, time_scale,
+                             qa_scale, single_color=None,
+                             highlight_last_n_cycles=None,
+                             highlight_color="#ff0000", depth_linewidth=1.3,
+                             time_linewidth=1.3, qa_linewidth=1.3) -> bytes:
+    buf = io.BytesIO()
+    build_combined_pdf(
+        output_path=buf, metadata=metadata, cyclic=cyclic, static=static,
+        depth_scale=depth_scale, time_scale=time_scale, qa_scale=qa_scale,
+        single_color=single_color,
+        highlight_last_n_cycles=highlight_last_n_cycles,
+        highlight_color=highlight_color, depth_linewidth=depth_linewidth,
+        time_linewidth=time_linewidth, qa_linewidth=qa_linewidth,
+    )
+    return buf.getvalue()
+
+
 def build_excel_bytes(dataset, metadata, calibration, series) -> bytes:
     buf = io.BytesIO()
     build_excel(
@@ -454,10 +477,12 @@ if static_uploaded is not None:
         st.stop()
     static_key = hashlib.sha256(static_data).hexdigest()
     if st.session_state.get("_static_file_key") != static_key:
+        # Seed the static start depth before its widget is created below.
+        # No st.rerun() here: rerunning before the report-metadata form is
+        # drawn would discard those widgets' values on the server.
         st.session_state["_static_file_key"] = static_key
         _s_cm = header_start_depth_cm(static_dataset)
         st.session_state["static_trim_start_cm"] = float(_s_cm) if _s_cm else 0.0
-        st.rerun()
     if dataset is not None:
         with st.sidebar:
             st.number_input(
@@ -804,7 +829,14 @@ render_plot(plot_col_4, record_idx, series.depth_m, series.cycles,
 _company_logo = company_logo_file.getvalue() if company_logo_file is not None else _DEFAULT_COMPANY_LOGO
 _client_logo = client_logo_file.getvalue() if client_logo_file is not None else _DEFAULT_CLIENT_LOGO
 metadata = read_report_metadata(res_label, _company_logo, _client_logo)
-if trim is not None:
+if trim is not None and static_series is not None:
+    _c_cm = f"{trim.mudline_pen_m * 100:g}"
+    _s_cm = f"{static_trim.mudline_pen_m * 100:g}" if static_trim is not None else None
+    metadata.depth_datum = (
+        f"Mudline at {_c_cm} cm (air gap trimmed, both tests)" if _s_cm == _c_cm
+        else f"Mudline (air gap trimmed: cyclic {_c_cm} cm, static {_s_cm} cm)"
+    )
+elif trim is not None:
     metadata.depth_datum = (
         f"Mudline at {trim.mudline_pen_m * 100:g} cm "
         f"(air gap trimmed, {trim.removed_count:,} of "
@@ -823,22 +855,35 @@ metadata.smoothing = (
 dl1, dl2 = st.columns(2)
 pdf_slot = dl1.empty()
 xlsx_slot = dl2.empty()
-pdf_slot.button("⬇️ Export PDF report", disabled=True, use_container_width=True)
+_pdf_label = ("⬇️ Export PDF report (static + cyclic, 3 pages)"
+              if static_series is not None else "⬇️ Export PDF report")
+pdf_slot.button(_pdf_label, disabled=True, use_container_width=True)
 xlsx_slot.button("⬇️ Export Excel workbook (.xlsx)", disabled=True, use_container_width=True)
 
 pdf_bytes = b""
 xlsx_bytes = b""
 try:
-    pdf_bytes = build_pdf_bytes(
-        metadata, series, values, depth_scale, time_scale, qa_scale,
-        single_color=trace_color,
-        highlight_last_n_cycles=highlight_last_n_cycles,
-        highlight_color=highlight_color,
-        depth_linewidth=lw_depth,
-        initial_su_linewidth=lw_initial_su,
-        time_linewidth=lw_time,
-        qa_linewidth=lw_qa,
-    )
+    if static_series is not None:
+        pdf_bytes = build_combined_pdf_bytes(
+            metadata, series, static_series, depth_scale, time_scale, qa_scale,
+            single_color=trace_color,
+            highlight_last_n_cycles=highlight_last_n_cycles,
+            highlight_color=highlight_color,
+            depth_linewidth=lw_depth,
+            time_linewidth=lw_time,
+            qa_linewidth=lw_qa,
+        )
+    else:
+        pdf_bytes = build_pdf_bytes(
+            metadata, series, values, depth_scale, time_scale, qa_scale,
+            single_color=trace_color,
+            highlight_last_n_cycles=highlight_last_n_cycles,
+            highlight_color=highlight_color,
+            depth_linewidth=lw_depth,
+            initial_su_linewidth=lw_initial_su,
+            time_linewidth=lw_time,
+            qa_linewidth=lw_qa,
+        )
 except Exception as exc:
     st.error(f"PDF export failed: {exc}")
 try:
@@ -851,7 +896,7 @@ safe_name = "".join(
 ).strip() or "tbar_report"
 
 pdf_slot.download_button(
-    "⬇️ Export PDF report",
+    _pdf_label,
     data=pdf_bytes,
     file_name=f"{safe_name}.pdf",
     mime="application/pdf",

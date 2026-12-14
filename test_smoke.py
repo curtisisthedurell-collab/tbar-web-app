@@ -406,6 +406,7 @@ def main():
     check_air_gap_trim()
     check_smoothing()
     check_rig_cycles_and_overlay()
+    check_combined_pdf()
 
     print("\nALL SMOKE TESTS PASSED")
 
@@ -589,6 +590,43 @@ def check_rig_cycles_and_overlay():
 
     print("[OK] cycles: rig count matches header (1 static, 25 cyclic), final "
           "5 cycles range correct, static + cyclic overlay renders")
+
+
+def check_combined_pdf():
+    """Three-page static + cyclic report: title on every page, 2 + 2 + 1
+    plot images, fixed text only (no form fields)."""
+    import io
+    import fitz
+    from tbar_pdf import REPORT_TITLE_COMBINED, build_combined_pdf
+
+    def trimmed_series(path):
+        ds = parse_cdf_file(path)
+        cal = CalibrationSettings.from_dataset(ds)
+        cal.depth_datum_m = 0.10
+        return compute_series(trim_air_gap(ds, 0.10).dataset, cal)
+
+    md = ReportMetadata(
+        location_id="Bonaccia NW - Clara SE", cone_id="T057",
+        depth_datum="Mudline at 10 cm (air gap trimmed, both tests)",
+        smoothing="None",
+    )
+    buf = io.BytesIO()
+    build_combined_pdf(buf, md, trimmed_series(CYCLIC_FILE),
+                       trimmed_series(SAMPLE_FILE), PlotAxisScale(),
+                       PlotAxisScale(), single_color="#1f4e79",
+                       highlight_last_n_cycles=5)
+    doc = fitz.open(stream=buf.getvalue(), filetype="pdf")
+    assert doc.page_count == 3, doc.page_count
+    images_per_page = [len(page.get_images()) for page in doc]
+    assert images_per_page == [2, 2, 1], images_per_page
+    for i, page in enumerate(doc, start=1):
+        text = page.get_text()
+        assert REPORT_TITLE_COMBINED in text, (i, text[:200])
+        assert f"Page {i} of 3" in text
+        assert not list(page.widgets())
+    assert "Mudline at 10 cm" in doc[0].get_text()
+    print("[OK] combined pdf: 3 pages, 'STATIC AND CYCLIC' title, 2/2/1 plots, "
+          "no form fields")
 
 
 if __name__ == "__main__":

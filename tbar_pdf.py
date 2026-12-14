@@ -1,7 +1,9 @@
 """
 tbar_pdf.py
 
-Builds a landscape, two-page mini T-bar report PDF containing:
+``build_combined_pdf`` builds the three-page static + cyclic report (see its
+docstring). ``build_pdf`` builds the single-test landscape, two-page mini
+T-bar report PDF containing:
   - A title/metadata block of fixed (non-editable) text -- Project, Client,
     Location ID / Box Core Number, Test Date, Processed By, Cone ID, Unit
     Weight, and Nk -- all of which are edited beforehand in the GUI. The
@@ -38,8 +40,8 @@ from reportlab.lib.colors import black, white, HexColor
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas as pdfcanvas
 
-from tbr_calc import CycleSegment, initial_withdrawal_end_index
-from tbar_plotting import plot_series_by_cycle
+from tbr_calc import ComputedSeries, CycleSegment, initial_withdrawal_end_index
+from tbar_plotting import plot_series_by_cycle, plot_static_cyclic_overlay
 
 
 PAGE_SIZE = landscape(A4)  # 842 x 595 pt landscape
@@ -213,7 +215,12 @@ def _draw_value(c: pdfcanvas.Canvas, x: float, y: float, text: str, width: float
     """Draw a fixed (non-editable) value with an underline rule beneath it,
     visually matching a filled-in report field without creating an
     AcroForm widget -- the exported PDF is a fixed lab record."""
-    c.setFont("Helvetica", 9.5)
+    size = 9.5
+    if width:
+        # Shrink (down to 6.5 pt) rather than overrun the next field.
+        while size > 6.5 and c.stringWidth(text or "", "Helvetica", size) > width:
+            size -= 0.5
+    c.setFont("Helvetica", size)
     c.setFillColor(black)
     c.drawString(x, y, text or "")
     if width:
@@ -466,93 +473,17 @@ def build_pdf(
     if qa_scale is None:
         qa_scale = PlotAxisScale()
     page_w, page_h = PAGE_SIZE
-    margin = 15 * mm
+    layout = _PageLayout(page_w, page_h, metadata)
 
     c = pdfcanvas.Canvas(output_path, pagesize=PAGE_SIZE)
     c.setTitle(f"Mini T-Bar Report - {metadata.location_id or 'Untitled'}")
+    generated = datetime.now().strftime("%Y-%m-%d %H:%M")
 
-    # ---- Header band --------------------------------------------------
-    # A full-width accent-colored banner behind the title gives the report
-    # an immediate "designed document" look instead of plain text on white.
-    band_h = 34
-    c.setFillColor(ACCENT)
-    c.rect(0, page_h - band_h, page_w, band_h, fill=1, stroke=0)
-    # Thin darker accent rule directly beneath the band for depth.
-    c.setFillColor(ACCENT_DARK)
-    c.rect(0, page_h - band_h - 3, page_w, 3, fill=1, stroke=0)
-
-    c.setFont("Helvetica-Bold", 17)
-    c.setFillColor(ACCENT_TEXT)
-    c.drawString(margin, page_h - band_h + 11, "CYCLIC T-BAR TEST REPORT")
-
-    c.setFont("Helvetica-Bold", 11)
-    c.setFillColor(HexColor("#1a3300"))
-    subtitle = metadata.location_id or "Untitled Test"
-    c.drawRightString(page_w - margin, page_h - band_h + 12, subtitle)
-
-    # ---- Title block ------------------------------------------------
-    title_top = page_h - band_h - 3
-
-    row_gap = 26
-    label_offset = 11
-
-    card_top = title_top - 8
-    card_height = 2 * row_gap + 16
-    _draw_section_card(c, margin - 8, card_top, page_w - 2 * margin + 16, card_height)
-
-    # Row 1: Project | Client | Location ID | Test Date | Processed By
-    row1_y = card_top - 26
-    _draw_label(c, margin, row1_y + label_offset, "Project")
-    _draw_value(c, margin, row1_y, metadata.project, 120)
-
-    _draw_label(c, margin + 152, row1_y + label_offset, "Client")
-    _draw_value(c, margin + 152, row1_y, metadata.client, 120)
-
-    _draw_label(c, margin + 304, row1_y + label_offset, "Location ID")
-    _draw_value(c, margin + 304, row1_y, metadata.location_id, 120)
-
-    _draw_label(c, margin + 456, row1_y + label_offset, "Test Date")
-    _draw_value(c, margin + 456, row1_y, metadata.test_date, 120)
-
-    _draw_label(c, margin + 608, row1_y + label_offset, "Processed By")
-    _draw_value(c, margin + 608, row1_y, metadata.operator, 145)
-
-    # Row 2: Cone ID | Unit Weight | Nk Factor -- grouped together on the
-    # left rather than spread across the full card width.
-    row2_y = row1_y - row_gap
-    _draw_label(c, margin, row2_y + label_offset, "Cone ID")
-    _draw_value(c, margin, row2_y, metadata.cone_id, 75)
-
-    _draw_label(c, margin + 105, row2_y + label_offset, "Unit Weight (kN/m³)")
-    _draw_value(c, margin + 105, row2_y, metadata.unit_weight_kn_m3, 75)
-
-    _draw_label(c, margin + 255, row2_y + label_offset, "Nk Factor")
-    _draw_value(c, margin + 255, row2_y, metadata.nk_factor, 60)
-
-    if metadata.depth_datum:
-        _draw_label(c, margin + 345, row2_y + label_offset, "Depth Datum")
-        _draw_value(c, margin + 345, row2_y, metadata.depth_datum, 300)
-
-    if metadata.smoothing:
-        _draw_label(c, margin + 665, row2_y + label_offset, "Smoothing")
-        _draw_value(c, margin + 665, row2_y, metadata.smoothing, 88)
-
-    # ---- Plots --------------------------------------------------------
-    # footer_h: vertical space reserved below the plots for the footer.
-    # Increased from 20 to 44 pt when logos are present (28 pt logo strip +
-    # 2 pt gap + 14 pt text/rule strip); kept at 20 when no logos are used
-    # so the plots fill the full available height as before.
-    has_logos = bool(metadata.company_logo_bytes or metadata.client_logo_bytes)
-    # footer_h = 60 when logos present: logo strip top at margin+48, roundRect
-    # bottom at margin+56 (= plots_bottom-4 = margin+60-4), giving 8pt clearance.
-    # Without logos, 20pt as before so the plots fill the full available height.
-    footer_h = 60 if has_logos else 20
-    footer_y_base = 8 * mm  # smaller bottom margin so less white space below footer
+    # ---- Page 1: resistance vs depth + initial push/retraction Su --------
+    _draw_header_band(c, layout, REPORT_TITLE_CYCLIC)
+    row2_y = _draw_full_card(c, layout)
     plots_top = row2_y - 24  # 8pt gap below card, matching the 8pt gap above it
-
-    plot_area_h = plots_top - footer_y_base - footer_h
-    plot_w = (page_w - 2 * margin - 10) / 2.0
-    plot_h = plot_area_h
+    plot_h = plots_top - layout.plots_bottom
 
     initial_end_idx = initial_withdrawal_end_index(depth_m, cycles or [])
     initial_depth = list(depth_m)[:initial_end_idx + 1]
@@ -560,7 +491,7 @@ def build_pdf(
 
     depth_png = _render_resistance_depth_png(
         depth_m, resistance_series, metadata.resistance_label, depth_scale,
-        width_in=plot_w / 72.0, height_in=plot_h / 72.0, cycles=cycles,
+        width_in=layout.plot_w / 72.0, height_in=plot_h / 72.0, cycles=cycles,
         single_color=single_color,
         highlight_last_n_cycles=highlight_last_n_cycles,
         highlight_color=highlight_color,
@@ -568,53 +499,15 @@ def build_pdf(
     )
     initial_su_png = _render_initial_su_depth_png(
         initial_depth, initial_su, PlotAxisScale(),
-        width_in=plot_w / 72.0, height_in=plot_h / 72.0,
+        width_in=layout.plot_w / 72.0, height_in=plot_h / 72.0,
         single_color=single_color or "#1f4e79",
         linewidth=initial_su_linewidth,
     )
-
-    img1 = ImageReader(io.BytesIO(depth_png))
-    img2 = ImageReader(io.BytesIO(initial_su_png))
-
-    plots_bottom = footer_y_base + footer_h
-    _draw_plot_pair(c, img1, img2, margin, plots_bottom, plot_w, plot_h)
-
-    # ---- Footer ---------------------------------------------------------
-    # All vertical positions are relative to footer_y_base (8 mm from page
-    # bottom) rather than the full side margin, so there is less dead space
-    # below the footer. Horizontal extents still use margin so the rule and
-    # text align with the plot edges.
-
-    # Logos (drawn first so the rule line renders on top if they overlap)
-    if has_logos:
-        logo_y_bottom = footer_y_base + 20
-        if metadata.company_logo_bytes:
-            _draw_footer_logo(
-                c, metadata.company_logo_bytes,
-                x_left=margin, x_right=None,
-                y_bottom=logo_y_bottom,
-            )
-        if metadata.client_logo_bytes:
-            _draw_footer_logo(
-                c, metadata.client_logo_bytes,
-                x_left=None, x_right=page_w - margin,
-                y_bottom=logo_y_bottom,
-            )
-
-    # Rule line
-    rule_y = footer_y_base + 14
-    c.setStrokeColor(RULE_GRAY)
-    c.setLineWidth(0.6)
-    c.line(margin, rule_y, page_w - margin, rule_y)
-
-    # Small-print text row
-    text_y = footer_y_base + 2
-    c.setFont("Helvetica", 7.5)
-    c.setFillColor(TEXT_GRAY)
-    generated = datetime.now().strftime("%Y-%m-%d %H:%M")
-    c.drawString(margin, text_y, f"Generated {generated}  |  Mini T-Bar Processing Tool")
-    c.drawRightString(page_w - margin, text_y, "Page 1 of 2")
-
+    _draw_plot_pair(
+        c, ImageReader(io.BytesIO(depth_png)), ImageReader(io.BytesIO(initial_su_png)),
+        layout.margin, layout.plots_bottom, layout.plot_w, plot_h,
+    )
+    _draw_footer(c, layout, generated, "Page 1 of 2")
     c.showPage()
 
     # ====================================================================
@@ -622,83 +515,316 @@ def build_pdf(
     # The QA plot lets the engineer check the depth-vs-record-number
     # encoder trace for slip, dropout, or non-physical reversals.
     # ====================================================================
-
-    # Header band (same design language as page 1)
-    c.setFillColor(ACCENT)
-    c.rect(0, page_h - band_h, page_w, band_h, fill=1, stroke=0)
-    c.setFillColor(ACCENT_DARK)
-    c.rect(0, page_h - band_h - 3, page_w, 3, fill=1, stroke=0)
-
-    c.setFont("Helvetica-Bold", 17)
-    c.setFillColor(ACCENT_TEXT)
-    c.drawString(margin, page_h - band_h + 11, "CYCLIC T-BAR TEST REPORT")
-
-    c.setFont("Helvetica-Bold", 11)
-    c.setFillColor(HexColor("#1a3300"))
-    c.drawRightString(page_w - margin, page_h - band_h + 12, subtitle)
-
-    # Compact single-row metadata card (Project | Location | Date)
-    qa_card_top = page_h - band_h - 3 - 8
-    qa_card_h = row_gap + 16
-    _draw_section_card(c, margin - 8, qa_card_top, page_w - 2 * margin + 16, qa_card_h)
-
-    qa_row_y = qa_card_top - 24
-    _draw_label(c, margin, qa_row_y + label_offset, "Project")
-    _draw_value(c, margin, qa_row_y, metadata.project, 120)
-    _draw_label(c, margin + 152, qa_row_y + label_offset, "Location ID")
-    _draw_value(c, margin + 152, qa_row_y, metadata.location_id, 120)
-    _draw_label(c, margin + 304, qa_row_y + label_offset, "Test Date")
-    _draw_value(c, margin + 304, qa_row_y, metadata.test_date, 120)
-
-    # Two plots side by side -- same two-up layout as page 1, and the same
-    # footer_h as page 1 so logos align identically. The compact single-row
-    # metadata card above leaves more vertical room than page 1's two-row
-    # card, so these plots come out a little taller.
-    qa_plot_top = qa_row_y - 30   # 30pt gap clears the card border cleanly
-    qa_plot_area_h = qa_plot_top - footer_y_base - footer_h
+    _draw_header_band(c, layout, REPORT_TITLE_CYCLIC)
+    qa_plot_h = _draw_compact_card(c, layout) - layout.plots_bottom
 
     time_png = _render_resistance_time_png(
         elapsed_s, resistance_series, metadata.resistance_label, time_scale,
-        width_in=plot_w / 72.0, height_in=qa_plot_area_h / 72.0, cycles=cycles,
+        width_in=layout.plot_w / 72.0, height_in=qa_plot_h / 72.0, cycles=cycles,
         single_color=single_color,
         linewidth=time_linewidth,
     )
     qa_png = _render_depth_time_png(
         depth_m, qa_scale,
-        width_in=plot_w / 72.0,
-        height_in=qa_plot_area_h / 72.0,
+        width_in=layout.plot_w / 72.0,
+        height_in=qa_plot_h / 72.0,
         cycles=cycles,
         single_color=single_color,
         linewidth=qa_linewidth,
     )
-    time_img = ImageReader(io.BytesIO(time_png))
-    qa_img = ImageReader(io.BytesIO(qa_png))
-    qa_plots_bottom = footer_y_base + footer_h
-    _draw_plot_pair(c, time_img, qa_img, margin, qa_plots_bottom, plot_w, qa_plot_area_h)
+    _draw_plot_pair(
+        c, ImageReader(io.BytesIO(time_png)), ImageReader(io.BytesIO(qa_png)),
+        layout.margin, layout.plots_bottom, layout.plot_w, qa_plot_h,
+    )
+    _draw_footer(c, layout, generated, "Page 2 of 2")
+    c.showPage()
+    c.save()
 
-    # Page 2 footer -- logos (same positions as page 1) + rule + text
-    if has_logos:
-        logo_y_bottom = footer_y_base + 20
-        if metadata.company_logo_bytes:
-            _draw_footer_logo(
-                c, metadata.company_logo_bytes,
-                x_left=margin, x_right=None,
-                y_bottom=logo_y_bottom,
-            )
-        if metadata.client_logo_bytes:
-            _draw_footer_logo(
-                c, metadata.client_logo_bytes,
-                x_left=None, x_right=page_w - margin,
-                y_bottom=logo_y_bottom,
-            )
 
+# ---------------------------------------------------------------------------
+# Shared page furniture (header band, title cards, footer)
+# ---------------------------------------------------------------------------
+
+REPORT_TITLE_CYCLIC = "CYCLIC T-BAR TEST REPORT"
+REPORT_TITLE_COMBINED = "STATIC AND CYCLIC T-BAR TEST REPORT"
+
+_BAND_H = 34
+_ROW_GAP = 26
+_LABEL_OFFSET = 11
+
+
+class _PageLayout:
+    """Page geometry shared by every report page.
+
+    footer_h is the vertical space reserved below the plots for the footer:
+    60 pt when logos are present (logo strip top at margin+48, card bottom
+    8 pt clear of it), 20 pt otherwise so the plots fill the page."""
+
+    def __init__(self, page_w: float, page_h: float, metadata: ReportMetadata):
+        self.page_w = page_w
+        self.page_h = page_h
+        self.metadata = metadata
+        self.margin = 15 * mm
+        self.has_logos = bool(metadata.company_logo_bytes or metadata.client_logo_bytes)
+        self.footer_h = 60 if self.has_logos else 20
+        self.footer_y_base = 8 * mm  # smaller bottom margin, less dead space
+        self.plots_bottom = self.footer_y_base + self.footer_h
+        self.plot_w = (page_w - 2 * self.margin - 10) / 2.0
+        self.full_w = 2 * self.plot_w + 10
+
+
+def _draw_header_band(c: pdfcanvas.Canvas, layout: _PageLayout, title: str) -> None:
+    """Full-width accent band with the report title and the location ID."""
+    page_w, page_h, margin = layout.page_w, layout.page_h, layout.margin
+    c.setFillColor(ACCENT)
+    c.rect(0, page_h - _BAND_H, page_w, _BAND_H, fill=1, stroke=0)
+    # Thin darker accent rule directly beneath the band for depth.
+    c.setFillColor(ACCENT_DARK)
+    c.rect(0, page_h - _BAND_H - 3, page_w, 3, fill=1, stroke=0)
+
+    c.setFont("Helvetica-Bold", 17)
+    c.setFillColor(ACCENT_TEXT)
+    c.drawString(margin, page_h - _BAND_H + 11, title)
+
+    c.setFont("Helvetica-Bold", 11)
+    c.setFillColor(HexColor("#1a3300"))
+    subtitle = layout.metadata.location_id or "Untitled Test"
+    c.drawRightString(page_w - margin, page_h - _BAND_H + 12, subtitle)
+
+
+def _draw_full_card(c: pdfcanvas.Canvas, layout: _PageLayout) -> float:
+    """Two-row metadata card (page 1). Returns row 2's baseline y."""
+    md, margin, page_w = layout.metadata, layout.margin, layout.page_w
+    card_top = layout.page_h - _BAND_H - 3 - 8
+    card_height = 2 * _ROW_GAP + 16
+    _draw_section_card(c, margin - 8, card_top, page_w - 2 * margin + 16, card_height)
+
+    # Row 1: Project | Client | Location ID | Test Date | Processed By
+    row1_y = card_top - 26
+    for dx, label, value, width in (
+        (0, "Project", md.project, 120),
+        (152, "Client", md.client, 120),
+        (304, "Location ID", md.location_id, 120),
+        (456, "Test Date", md.test_date, 120),
+        (608, "Processed By", md.operator, 145),
+    ):
+        _draw_label(c, margin + dx, row1_y + _LABEL_OFFSET, label)
+        _draw_value(c, margin + dx, row1_y, value, width)
+
+    # Row 2: Cone ID | Unit Weight | Nk Factor | Depth Datum | Smoothing
+    row2_y = row1_y - _ROW_GAP
+    row2 = [
+        (0, "Cone ID", md.cone_id, 75),
+        (105, "Unit Weight (kN/m³)", md.unit_weight_kn_m3, 75),
+        (255, "Nk Factor", md.nk_factor, 60),
+    ]
+    if md.depth_datum:
+        row2.append((345, "Depth Datum", md.depth_datum, 300))
+    if md.smoothing:
+        row2.append((665, "Smoothing", md.smoothing, 88))
+    for dx, label, value, width in row2:
+        _draw_label(c, margin + dx, row2_y + _LABEL_OFFSET, label)
+        _draw_value(c, margin + dx, row2_y, value, width)
+    return row2_y
+
+
+def _draw_compact_card(c: pdfcanvas.Canvas, layout: _PageLayout) -> float:
+    """Single-row metadata card (pages 2+). Returns the top y available for
+    plots below it (30 pt gap clears the card border cleanly)."""
+    md, margin, page_w = layout.metadata, layout.margin, layout.page_w
+    card_top = layout.page_h - _BAND_H - 3 - 8
+    _draw_section_card(c, margin - 8, card_top, page_w - 2 * margin + 16, _ROW_GAP + 16)
+    row_y = card_top - 24
+    for dx, label, value in (
+        (0, "Project", md.project),
+        (152, "Location ID", md.location_id),
+        (304, "Test Date", md.test_date),
+    ):
+        _draw_label(c, margin + dx, row_y + _LABEL_OFFSET, label)
+        _draw_value(c, margin + dx, row_y, value, 120)
+    return row_y - 30
+
+
+def _draw_footer(c: pdfcanvas.Canvas, layout: _PageLayout, generated: str,
+                 page_label: str) -> None:
+    """Logos (company left, client right), rule line and small-print row.
+    Positions are relative to footer_y_base rather than the side margin, so
+    there is less dead space below the footer."""
+    md, margin, page_w = layout.metadata, layout.margin, layout.page_w
+    base = layout.footer_y_base
+    if layout.has_logos:
+        # Drawn first so the rule line renders on top if they overlap.
+        if md.company_logo_bytes:
+            _draw_footer_logo(c, md.company_logo_bytes, x_left=margin,
+                              x_right=None, y_bottom=base + 20)
+        if md.client_logo_bytes:
+            _draw_footer_logo(c, md.client_logo_bytes, x_left=None,
+                              x_right=page_w - margin, y_bottom=base + 20)
+    rule_y = base + 14
     c.setStrokeColor(RULE_GRAY)
     c.setLineWidth(0.6)
     c.line(margin, rule_y, page_w - margin, rule_y)
+    text_y = base + 2
     c.setFont("Helvetica", 7.5)
     c.setFillColor(TEXT_GRAY)
     c.drawString(margin, text_y, f"Generated {generated}  |  Mini T-Bar Processing Tool")
-    c.drawRightString(page_w - margin, text_y, "Page 2 of 2")
+    c.drawRightString(page_w - margin, text_y, page_label)
 
+
+def _draw_single_plot(c: pdfcanvas.Canvas, img: ImageReader, x: float,
+                      bottom: float, w: float, h: float) -> None:
+    """One bordered plot image (full-width pages)."""
+    c.setStrokeColor(RULE_GRAY)
+    c.setLineWidth(0.6)
+    c.roundRect(x - 4, bottom - 4, w + 8, h + 8, 4, fill=0, stroke=1)
+    c.drawImage(img, x, bottom, width=w, height=h, preserveAspectRatio=False,
+                anchor="sw")
+
+
+# ---------------------------------------------------------------------------
+# Static + cyclic combined report
+# ---------------------------------------------------------------------------
+
+def _render_combined_depth_png(
+    static_x: Sequence[float],
+    static_depth: Sequence[float],
+    cyclic_x: Sequence[float],
+    cyclic_depth: Sequence[float],
+    xlabel: str,
+    title: str,
+    depth_scale: PlotAxisScale,
+    width_in: float,
+    height_in: float,
+    highlight_last_n_cycles: Optional[int],
+    highlight_color: str,
+    linewidth: float,
+) -> bytes:
+    """Static (green) + cyclic (blue) vs depth with the final N cycles in
+    the highlight colour. Only the depth (Y) limits of ``depth_scale`` are
+    honoured: the X quantity differs between the two page-1 plots."""
+    fig, ax = plt.subplots(figsize=(width_in, height_in), dpi=220)
+    fig.patch.set_facecolor("white")
+    plot_static_cyclic_overlay(
+        ax, static_x, static_depth, cyclic_x, cyclic_depth,
+        highlight_last_n_cycles=highlight_last_n_cycles,
+        highlight_color=highlight_color, linewidth=linewidth,
+        legend_kwargs=dict(fontsize=6.5, framealpha=0.92),
+    )
+    ax.axvline(0, color="#8a96a1", linewidth=0.6, zorder=1)
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel("Depth (m)")
+    ax.set_title(title, fontsize=10.5, pad=8)
+    ax.yaxis.set_major_locator(MultipleLocator(DEPTH_TICK_STEP_M))
+    _style_axes(ax)
+    if not depth_scale.y_auto and depth_scale.y_min is not None and depth_scale.y_max is not None:
+        lo, hi = sorted((depth_scale.y_min, depth_scale.y_max))
+        ax.set_ylim(hi, lo)
+    else:
+        ax.invert_yaxis()
+    fig.tight_layout()
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png")
+    plt.close(fig)
+    return buf.getvalue()
+
+
+def build_combined_pdf(
+    output_path,
+    metadata: ReportMetadata,
+    cyclic: ComputedSeries,
+    static: ComputedSeries,
+    depth_scale: PlotAxisScale,
+    time_scale: PlotAxisScale,
+    qa_scale: Optional[PlotAxisScale] = None,
+    single_color: Optional[str] = None,
+    highlight_last_n_cycles: Optional[int] = None,
+    highlight_color: str = "#ff0000",
+    depth_linewidth: float = 1.3,
+    time_linewidth: float = 1.3,
+    qa_linewidth: float = 1.3,
+) -> None:
+    """Three-page "Static and Cyclic T-bar Test Report", laid out as the
+    client requested:
+
+      Page 1: static + cyclic together -- qn,T-bar vs Depth and Su vs Depth
+              (static green, cyclic blue, final N cycles in the highlight
+              colour), under the full metadata card.
+      Page 2: cyclic test -- qn,T-bar vs Time and Su vs Time.
+      Page 3: cyclic test -- Depth vs Data Record (encoder QA), full width.
+
+    Both series are plotted regardless of the qn,T-bar / Su choice in the
+    app, so ``metadata.resistance_label`` is not used here. ``time_scale``
+    applies its X (time) limits to both page-2 plots; its Y limits are
+    ignored since the two plots have different units.
+    """
+    if qa_scale is None:
+        qa_scale = PlotAxisScale()
+    page_w, page_h = PAGE_SIZE
+    layout = _PageLayout(page_w, page_h, metadata)
+    title = REPORT_TITLE_COMBINED
+    total = 3
+
+    c = pdfcanvas.Canvas(output_path, pagesize=PAGE_SIZE)
+    c.setTitle(f"Static and Cyclic T-Bar Report - {metadata.location_id or 'Untitled'}")
+    generated = datetime.now().strftime("%Y-%m-%d %H:%M")
+    w_in = layout.plot_w / 72.0
+
+    # ---- Page 1: static + cyclic vs depth --------------------------------
+    _draw_header_band(c, layout, title)
+    plot_h = _draw_full_card(c, layout) - 24 - layout.plots_bottom
+    qn_png = _render_combined_depth_png(
+        static.qnt_mpa, static.depth_m, cyclic.qnt_mpa, cyclic.depth_m,
+        "qn,T-bar (MPa)", "qn,T-bar vs Depth", depth_scale,
+        w_in, plot_h / 72.0, highlight_last_n_cycles, highlight_color,
+        depth_linewidth,
+    )
+    su_png = _render_combined_depth_png(
+        static.su_kpa, static.depth_m, cyclic.su_kpa, cyclic.depth_m,
+        "Undrained Shear Strength, Su (kPa)",
+        "Undrained Shear Strength, Su vs Depth", depth_scale,
+        w_in, plot_h / 72.0, highlight_last_n_cycles, highlight_color,
+        depth_linewidth,
+    )
+    _draw_plot_pair(
+        c, ImageReader(io.BytesIO(qn_png)), ImageReader(io.BytesIO(su_png)),
+        layout.margin, layout.plots_bottom, layout.plot_w, plot_h,
+    )
+    _draw_footer(c, layout, generated, f"Page 1 of {total}")
+    c.showPage()
+
+    # ---- Page 2: cyclic qn,T-bar and Su vs time ---------------------------
+    _draw_header_band(c, layout, title)
+    plot_h = _draw_compact_card(c, layout) - layout.plots_bottom
+    x_only = PlotAxisScale(x_auto=time_scale.x_auto, x_min=time_scale.x_min,
+                           x_max=time_scale.x_max)
+    qn_time_png = _render_resistance_time_png(
+        cyclic.elapsed_s, cyclic.qnt_mpa, "qn,T-bar (MPa)", x_only,
+        width_in=w_in, height_in=plot_h / 72.0, cycles=cyclic.cycles,
+        single_color=single_color, linewidth=time_linewidth,
+    )
+    su_time_png = _render_resistance_time_png(
+        cyclic.elapsed_s, cyclic.su_kpa, "Undrained Shear Strength, Su (kPa)",
+        x_only, width_in=w_in, height_in=plot_h / 72.0, cycles=cyclic.cycles,
+        single_color=single_color, linewidth=time_linewidth,
+    )
+    _draw_plot_pair(
+        c, ImageReader(io.BytesIO(qn_time_png)), ImageReader(io.BytesIO(su_time_png)),
+        layout.margin, layout.plots_bottom, layout.plot_w, plot_h,
+    )
+    _draw_footer(c, layout, generated, f"Page 2 of {total}")
+    c.showPage()
+
+    # ---- Page 3: cyclic depth vs data record (full width) -----------------
+    _draw_header_band(c, layout, title)
+    plot_h = _draw_compact_card(c, layout) - layout.plots_bottom
+    qa_png = _render_depth_time_png(
+        cyclic.depth_m, qa_scale,
+        width_in=layout.full_w / 72.0, height_in=plot_h / 72.0,
+        cycles=cyclic.cycles, single_color=single_color,
+        linewidth=qa_linewidth,
+    )
+    _draw_single_plot(c, ImageReader(io.BytesIO(qa_png)), layout.margin,
+                      layout.plots_bottom, layout.full_w, plot_h)
+    _draw_footer(c, layout, generated, f"Page 3 of {total}")
     c.showPage()
     c.save()
