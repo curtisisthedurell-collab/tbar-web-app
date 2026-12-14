@@ -403,6 +403,7 @@ def main():
         "live formulas, formula-chain cross-check matches tbr_calc exactly"
     )
 
+    check_header_fallback()
     check_air_gap_trim()
     check_smoothing()
     check_rig_cycles_and_overlay()
@@ -702,6 +703,21 @@ def check_combined_excel():
 
     print("[OK] combined excel: static raw/derived sheets with live formulas on "
           "the static datum cell, rig-convention cycle column")
+
+
+def check_header_fallback():
+    """A blank header field falls through to the next key, so a .cdf with
+    "Client Name" empty but "Client" filled still pre-fills the client."""
+    from tbr_parser import TbarDataset
+
+    ds = TbarDataset(header={"Client Name": "", "Client": "Acme Marine"})
+    assert ds.header_get("Client Name", "Client") == "Acme Marine"
+    ds = TbarDataset(header={"Client Name": "Primary", "Client": "Secondary"})
+    assert ds.header_get("Client Name", "Client") == "Primary"
+    ds = TbarDataset(header={"Client Name": " ", "Client": ""})
+    assert ds.header_get("Client Name", "Client", default="-") == "-"
+    assert ds.header_get_float("Client Name", default=1.5) == 1.5
+    print("[OK] header lookup: blank fields fall through to the next key")
 
 
 if __name__ == "__main__":

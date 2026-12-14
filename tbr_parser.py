@@ -143,9 +143,13 @@ class TbarDataset:
 
     # --- convenience accessors for common header fields -----------------
     def header_get(self, *keys, default: str = "") -> str:
+        """First non-blank value among ``keys`` (case-insensitive), in the
+        order given. A key that is present but blank falls through to the
+        next one -- e.g. .cdf files carry both "Client Name" and "Client"
+        columns, and either may be the one filled in."""
         for key in keys:
             for hk, hv in self.header.items():
-                if hk.strip().lower() == key.strip().lower():
+                if hk.strip().lower() == key.strip().lower() and str(hv).strip():
                     return hv
         return default
 
