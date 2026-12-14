@@ -23,6 +23,7 @@ from tbr_calc import (
     detect_cycles,
     header_start_depth_cm,
     trim_air_gap,
+    turning_points,
 )
 from tbar_pdf import ReportMetadata, PlotAxisScale, build_pdf
 from tbar_excel import build_excel
@@ -401,6 +402,7 @@ def main():
     )
 
     check_air_gap_trim()
+    check_smoothing()
 
     print("\nALL SMOKE TESTS PASSED")
 
@@ -464,6 +466,69 @@ def check_air_gap_trim():
 
     print("[OK] air-gap trim: 147/450 samples removed, depth zeroed at mudline, "
           "Excel datum cell + formulas consistent")
+
+
+def check_smoothing():
+    """Per-stroke centred moving average of qn,T-bar, with Su following."""
+    import io
+    from openpyxl import load_workbook
+    from tbar_excel import DERIVED_SHEET, DERIVED_TABLE_FIRST_DATA_ROW
+
+    ds = parse_cdf_file(SAMPLE_FILE)
+    trimmed = trim_air_gap(ds, 0.10).dataset
+
+    cal_off = CalibrationSettings.from_dataset(ds)
+    cal_off.depth_datum_m = 0.10
+    off = compute_series(trimmed, cal_off)
+    assert off.qnt_mpa == off.qnt_unsmoothed_mpa
+    assert all(w == (i, i) for i, w in enumerate(off.smoothing_windows))
+
+    cal = dataclasses.replace(cal_off, smoothing_window=5)
+    sm = compute_series(trimmed, cal)
+    n = len(sm.depth_m)
+    assert sm.qnt_unsmoothed_mpa == off.qnt_mpa  # raw values kept alongside
+    tps = turning_points(sm.depth_m)
+    for i, (lo, hi) in enumerate(sm.smoothing_windows):
+        assert lo <= i <= hi and hi - lo + 1 <= 5
+        # Never averages across a reversal: no turning point inside [lo, hi)
+        # (a turning point may only be the last sample of its window).
+        assert not any(lo <= tp < hi for tp in tps[1:-1]), (i, lo, hi)
+        expected = sum(off.qnt_mpa[lo:hi + 1]) / (hi - lo + 1)
+        assert approx(sm.qnt_mpa[i], expected, tol=1e-12)
+        assert approx(sm.su_kpa[i], sm.qnt_mpa[i] * 1000.0 / cal.nk_factor, tol=1e-9)
+    mid = n // 4
+    assert sm.smoothing_windows[mid] == (mid - 2, mid + 2)
+    # Smoothing reduces sample-to-sample jitter substantially.
+    def jitter(v):
+        return sum(abs(v[i + 1] - v[i]) for i in range(len(v) - 1))
+    assert jitter(sm.qnt_mpa) < 0.6 * jitter(off.qnt_mpa)
+
+    try:
+        compute_series(trimmed, dataclasses.replace(cal_off, smoothing_window=4))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("even smoothing window should be rejected")
+
+    # Excel: smoothed columns are live AVERAGE() formulas over column G.
+    buf = io.BytesIO()
+    build_excel(buf, trimmed, ReportMetadata(smoothing="5-pt moving avg"), cal, sm)
+    ws = load_workbook(io.BytesIO(buf.getvalue()))[DERIVED_SHEET]
+    assert ws["J1"].value == "qn,T-bar 5-pt avg (MPa)", ws["J1"].value
+    assert ws["K1"].value == "Su 5-pt avg (kPa)"
+    r = DERIVED_TABLE_FIRST_DATA_ROW + mid
+    lo, hi = sm.smoothing_windows[mid]
+    assert ws[f"J{r}"].value == (
+        f"=AVERAGE(G{DERIVED_TABLE_FIRST_DATA_ROW + lo}:G{DERIVED_TABLE_FIRST_DATA_ROW + hi})"
+    )
+    assert ws[f"K{r}"].value.startswith(f"=J{r}*1000/")
+    # Unsmoothed workbook has no smoothed columns.
+    buf = io.BytesIO()
+    build_excel(buf, trimmed, ReportMetadata(), cal_off, off)
+    assert load_workbook(io.BytesIO(buf.getvalue()))[DERIVED_SHEET]["J1"].value is None
+
+    print("[OK] smoothing: per-stroke 5-pt moving average, never crosses a "
+          "reversal, Su follows qn,T-bar, Excel AVERAGE() columns consistent")
 
 
 if __name__ == "__main__":

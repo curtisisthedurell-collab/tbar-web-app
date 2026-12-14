@@ -18,7 +18,9 @@ report, containing:
   3. "Derived Data"           -- one row per sample with live Excel formulas
                                  for Depth (m), Resistance (MPa), Overburden
                                  Correction (MPa), qn,T-bar (MPa), Su (kPa),
-                                 and Cycle Segment.  Formulas reference the Raw
+                                 and Cycle Segment, plus (when smoothing is on)
+                                 moving-average qn,T-bar and Su columns built
+                                 from live AVERAGE() formulas.  Formulas reference the Raw
                                  Data and Metadata & Calibration sheets so a QA
                                  reviewer can edit a calibration value in Excel
                                  and watch every derived row recompute live.
@@ -211,6 +213,7 @@ def _build_metadata_calibration_sheet(
     _label_value(ws, "A8", "Resistance Series Displayed", metadata.resistance_label)
     _label_value(ws, "A9", "Comments", metadata.comments)
     assert ws["A9"].row == 9
+    _label_value(ws, "A10", "Smoothing (qn,T-bar / Su)", metadata.smoothing or "None")
 
     _section_heading(ws, "A12", "Calibration / Geometry", span=2)
     assert CAL_TIP_AREA_CELL == "B13"
@@ -264,6 +267,10 @@ def _build_derived_data_sheet(
         "Depth (m)", "Resistance (MPa)", "Overburden (MPa)",
         "qn,T-bar (MPa)", "Su (kPa)", "Cycle Segment",
     ]
+    smoothed = series.smoothing_window > 1 and bool(series.smoothing_windows)
+    if smoothed:
+        w = series.smoothing_window
+        headers += [f"qn,T-bar {w}-pt avg (MPa)", f"Su {w}-pt avg (kPa)"]
     for col_idx, text in enumerate(headers, start=1):
         cell = ws.cell(row=DERIVED_TABLE_HEADER_ROW, column=col_idx, value=text)
         cell.font = TABLE_HEADER_FONT
@@ -313,13 +320,23 @@ def _build_derived_data_sheet(
 
         ws.cell(row=r, column=9, value=_cycle_label_for_row(series.cycles, i))
 
+        if smoothed:
+            # J: centred moving average of column G over this sample's
+            # window (clipped at push/pull reversals -- see tbr_calc).
+            lo, hi = series.smoothing_windows[i]
+            g_lo = DERIVED_TABLE_FIRST_DATA_ROW + lo
+            g_hi = DERIVED_TABLE_FIRST_DATA_ROW + hi
+            ws.cell(row=r, column=10, value=f"=AVERAGE(G{g_lo}:G{g_hi})")
+            # K: smoothed Su = smoothed qn,T-bar * 1000 / Nk
+            ws.cell(row=r, column=11, value=f"=J{r}*1000/{nk_ref}")
+
     ws.freeze_panes = ws.cell(row=DERIVED_TABLE_FIRST_DATA_ROW, column=1)
     ws.cell(row=DERIVED_TABLE_HEADER_ROW, column=2).number_format = "yyyy-mm-dd hh:mm:ss"
     for r in range(DERIVED_TABLE_FIRST_DATA_ROW, DERIVED_TABLE_FIRST_DATA_ROW + n):
         ws.cell(row=r, column=2).number_format = "yyyy-mm-dd hh:mm:ss"
     _autosize_columns(ws, {
         "A": 8, "B": 22, "C": 12, "D": 12, "E": 16,
-        "F": 20, "G": 14, "H": 12, "I": 16,
+        "F": 20, "G": 14, "H": 12, "I": 16, "J": 22, "K": 18,
     })
 
 
@@ -392,6 +409,17 @@ def _build_formula_reference_sheet(wb: Workbook) -> None:
             "Su [kPa]",
             "qn,T-bar [MPa] / Nk × 1000",
             f"=Gr*1000/{nk_ref}",
+        ),
+        (
+            "qn,T-bar N-pt avg [MPa] (if smoothing on)",
+            "Mean of qn,T-bar over a centred N-point window, clipped so it "
+            "never crosses a push/pull reversal (window shrinks at stroke ends)",
+            "=AVERAGE(G[r-k]:G[r+k])",
+        ),
+        (
+            "Su N-pt avg [kPa] (if smoothing on)",
+            "qn,T-bar N-pt avg [MPa] / Nk × 1000",
+            f"=Jr*1000/{nk_ref}",
         ),
     ]
 

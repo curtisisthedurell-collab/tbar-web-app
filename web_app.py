@@ -433,6 +433,20 @@ with st.sidebar:
         label_visibility="collapsed",
     )
     st.divider()
+    st.subheader("Smoothing")
+    st.checkbox(
+        "Moving average on qn,T-bar / Su", value=False, key="smooth_on",
+        help="Centred moving average of qn,T-bar (Su follows, since it is "
+             "qn,T-bar / Nk). Each push and pull stroke is smoothed on its "
+             "own, so the window never averages across a reversal. Applies "
+             "to the previews, the PDF and the Excel workbook (which keeps "
+             "the unsmoothed columns alongside).",
+    )
+    st.number_input(
+        "Window (points, odd)", min_value=3, max_value=51, value=5, step=2,
+        key="smooth_window", disabled=not st.session_state.get("smooth_on"),
+    )
+    st.divider()
     st.subheader("Trace colour")
     color_mode = st.radio(
         "Trace colour mode",
@@ -551,6 +565,11 @@ if trim is not None:
     )
 else:
     st.caption("Air gap not trimmed — depth is measured from the first sample.")
+if st.session_state.get("smooth_on"):
+    st.caption(
+        f"Smoothing: {st.session_state.get('smooth_window')}-point moving "
+        "average applied to qn,T-bar and Su (within each push/pull stroke)."
+    )
 
 form_left, form_right = st.columns(2, gap="medium")
 with form_left:
@@ -580,6 +599,9 @@ st.text_area("Comments", key="md_comments", height=68)
 calibration = read_calibration(base_cal)
 if trim is not None:
     calibration.depth_datum_m = trim.mudline_pen_m
+if st.session_state.get("smooth_on"):
+    _w = int(st.session_state.get("smooth_window") or 5)
+    calibration.smoothing_window = _w if _w % 2 else _w + 1
 if calibration.nk_factor <= 0:
     st.error(
         f"Nk Factor must be greater than 0 (got {calibration.nk_factor:g}). "
@@ -659,6 +681,10 @@ if trim is not None:
     )
 else:
     metadata.depth_datum = "First sample (air gap not trimmed)"
+metadata.smoothing = (
+    f"{calibration.smoothing_window}-pt moving avg"
+    if calibration.smoothing_window > 1 else "None"
+)
 
 # Placeholders are filled with a disabled button *before* the (slow) PDF/Excel
 # generation below, so a stale download button from the previous run's edited

@@ -88,6 +88,8 @@ class ReportMetadata:
     # How depth zero was set, e.g. "Mudline at 10 cm (air gap trimmed, ...)".
     # Shown on the PDF title card and the Excel provenance block when set.
     depth_datum: str = ""
+    # Smoothing applied to qn,T-bar / Su, e.g. "5-pt moving avg" or "None".
+    smoothing: str = ""
 
     # Optional logos (raw PNG/JPG/GIF bytes). When supplied they are drawn
     # in the PDF footer: company logo on the left, client logo on the right.
@@ -530,6 +532,10 @@ def build_pdf(
     if metadata.depth_datum:
         _draw_label(c, margin + 345, row2_y + label_offset, "Depth Datum")
         _draw_value(c, margin + 345, row2_y, metadata.depth_datum, 300)
+
+    if metadata.smoothing:
+        _draw_label(c, margin + 665, row2_y + label_offset, "Smoothing")
+        _draw_value(c, margin + 665, row2_y, metadata.smoothing, 88)
 
     # ---- Plots --------------------------------------------------------
     # footer_h: vertical space reserved below the plots for the footer.

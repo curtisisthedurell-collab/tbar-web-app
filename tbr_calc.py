@@ -43,6 +43,15 @@ Undrained shear strength (Su):
     value in the file's "N Value" header field (typically 10–12 for T-bar
     tests); the user can override it in the UI.
 
+Moving-average smoothing (optional, ``CalibrationSettings.smoothing_window``):
+    qn,T-bar_smoothed[i] = mean(qn,T-bar[j]) for j in a centred N-point window
+    Su_smoothed[i]       = qn,T-bar_smoothed[i] / Nk × 1000
+
+    The window never crosses a push/pull reversal: each stroke (a
+    monotonic run of depth between turning points) is smoothed on its own,
+    with the window shrinking at stroke ends, so push and pull resistances
+    (opposite signs) are never averaged together at the turning points.
+
 Tip Area is read directly from the "Tip Area (mm)" header field and converted
 to m²; it replaces the old diameter × length projected-area calculation.
 Rod Diameter is user-editable and drives the overburden correction only.
@@ -52,7 +61,7 @@ from __future__ import annotations
 
 import math
 import statistics
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import List, Optional, Sequence
 
 from tbr_parser import TbarDataset
@@ -80,6 +89,9 @@ class CalibrationSettings:
     # When set, depth is zeroed at this absolute Pen value (the mudline after
     # an air-gap trim) instead of at Pen[depth_reference_index].
     depth_datum_m: Optional[float] = None
+    # Centred moving-average window (points) applied to qn,T-bar and hence
+    # Su; 1 = no smoothing. Must be odd so the window is symmetric.
+    smoothing_window: int = 1
 
     @classmethod
     def from_dataset(cls, dataset: TbarDataset) -> "CalibrationSettings":
@@ -157,19 +169,16 @@ class CycleSegment:
     kind: str  # "initial", "cycle", "final"
 
 
-def detect_cycles(
+def turning_points(
     depth_m: Sequence[float], noise_floor_m: float = 0.003
-) -> List[CycleSegment]:
-    """Split the depth trace into labeled segments based on direction changes.
-
-    Returns Initial push, alternating Cycle N pairs, and a Final withdrawal.
-    ``noise_floor_m`` filters out jitter-induced direction reversals (a real
-    turning point must move at least this far in the new direction).
-    """
+) -> List[int]:
+    """Sorted sample indices where the depth trace reverses direction,
+    always including the first and last sample. ``noise_floor_m`` filters
+    out jitter-induced reversals (a real turning point must move at least
+    this far in the new direction)."""
     n = len(depth_m)
     if n < 2:
-        return [CycleSegment("Initial", 0, max(n - 1, 0), "initial")]
-
+        return [0] if n else []
     turning_idx = [0]
     candidate_idx = 0
     candidate_val = depth_m[0]
@@ -196,12 +205,24 @@ def detect_cycles(
                 direction = 1
                 candidate_idx, candidate_val = i, val
     turning_idx.append(n - 1)
-    turning_points = sorted(set(turning_idx))
+    return sorted(set(turning_idx))
 
-    raw_segments = [
-        (turning_points[i], turning_points[i + 1])
-        for i in range(len(turning_points) - 1)
-    ]
+
+def detect_cycles(
+    depth_m: Sequence[float], noise_floor_m: float = 0.003
+) -> List[CycleSegment]:
+    """Split the depth trace into labeled segments based on direction changes.
+
+    Returns Initial push, alternating Cycle N pairs, and a Final withdrawal.
+    ``noise_floor_m`` filters out jitter-induced direction reversals (a real
+    turning point must move at least this far in the new direction).
+    """
+    n = len(depth_m)
+    if n < 2:
+        return [CycleSegment("Initial", 0, max(n - 1, 0), "initial")]
+
+    tps = turning_points(depth_m, noise_floor_m)
+    raw_segments = [(tps[i], tps[i + 1]) for i in range(len(tps) - 1)]
     if not raw_segments:
         return [CycleSegment("Initial", 0, n - 1, "initial")]
     if len(raw_segments) == 1:
@@ -341,6 +362,49 @@ def compute_elapsed_seconds(timestamps) -> List[Optional[float]]:
     return result
 
 
+def moving_average_windows(
+    depth_m: Sequence[float], window: int
+) -> List[tuple]:
+    """Inclusive (lo, hi) sample-index window for each sample's centred
+    moving average, clipped so it never crosses a push/pull reversal.
+
+    Strokes run between consecutive turning points; each turning-point
+    sample belongs to the stroke that *ends* there (it is the extreme of
+    that stroke), and the next stroke starts on the following sample.
+    Near a stroke end the window shrinks symmetrically-as-possible by
+    simply clipping, so every average uses real, same-direction samples.
+    """
+    n = len(depth_m)
+    if window < 1 or window % 2 == 0:
+        raise ValueError(f"Smoothing window must be an odd number ≥ 1 (got {window}).")
+    half = window // 2
+    tps = turning_points(depth_m)
+    stroke_of = [0] * n
+    bounds = []  # (start, end) inclusive per stroke
+    start = 0
+    for tp in tps[1:]:
+        if tp < start:
+            continue
+        bounds.append((start, tp))
+        start = tp + 1
+    if start < n:
+        bounds.append((start, n - 1))
+    for k, (a, b) in enumerate(bounds):
+        for i in range(a, b + 1):
+            stroke_of[i] = k
+    windows = []
+    for i in range(n):
+        a, b = bounds[stroke_of[i]]
+        windows.append((max(a, i - half), min(b, i + half)))
+    return windows
+
+
+def apply_windows(values: Sequence[float], windows: Sequence[tuple]) -> List[float]:
+    """Mean of ``values[lo..hi]`` for each (lo, hi) window."""
+    vals = list(values)
+    return [sum(vals[lo:hi + 1]) / (hi - lo + 1) for lo, hi in windows]
+
+
 @dataclass
 class ComputedSeries:
     """Fully processed engineering-unit series ready for plotting/export."""
@@ -352,6 +416,12 @@ class ComputedSeries:
     qnt_mpa: List[float]
     su_kpa: List[float]
     cycles: List[CycleSegment]
+    # Pre-smoothing values and the per-sample averaging windows. When
+    # smoothing is off these equal qnt_mpa/su_kpa and every window is (i, i).
+    qnt_unsmoothed_mpa: List[float] = field(default_factory=list)
+    su_unsmoothed_kpa: List[float] = field(default_factory=list)
+    smoothing_windows: List[tuple] = field(default_factory=list)
+    smoothing_window: int = 1
 
 
 def compute_series(dataset: TbarDataset, cal: CalibrationSettings) -> ComputedSeries:
@@ -371,8 +441,14 @@ def compute_series(dataset: TbarDataset, cal: CalibrationSettings) -> ComputedSe
 
     elapsed_s = compute_elapsed_seconds(dataset.timestamps)
     overburden_mpa = compute_overburden_correction_mpa(depth_m, cal)
-    qnt_mpa = compute_qnt_mpa(resistance_mpa, overburden_mpa)
-    su_kpa = compute_su_kpa(qnt_mpa, cal)
+    qnt_unsmoothed = compute_qnt_mpa(resistance_mpa, overburden_mpa)
+    su_unsmoothed = compute_su_kpa(qnt_unsmoothed, cal)
+    windows = moving_average_windows(depth_m, cal.smoothing_window)
+    if cal.smoothing_window > 1:
+        qnt_mpa = apply_windows(qnt_unsmoothed, windows)
+        su_kpa = compute_su_kpa(qnt_mpa, cal)
+    else:
+        qnt_mpa, su_kpa = list(qnt_unsmoothed), list(su_unsmoothed)
     cycles = detect_cycles(depth_m)
 
     return ComputedSeries(
@@ -383,6 +459,10 @@ def compute_series(dataset: TbarDataset, cal: CalibrationSettings) -> ComputedSe
         qnt_mpa=qnt_mpa,
         su_kpa=su_kpa,
         cycles=cycles,
+        qnt_unsmoothed_mpa=qnt_unsmoothed,
+        su_unsmoothed_kpa=su_unsmoothed,
+        smoothing_windows=windows,
+        smoothing_window=cal.smoothing_window,
     )
 
 
