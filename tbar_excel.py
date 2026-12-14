@@ -25,8 +25,10 @@ report, containing:
   4. "Formula Reference"      -- human-readable documentation of every formula
                                  used, in both algebraic and literal Excel form.
 
-Depth zeroing uses the first Pen (m) sample as the reference so Excel Depth
-matches the Python-computed series exactly (depth_reference_index=0 default).
+Depth zeroing subtracts the "Depth Datum" cell (Metadata & Calibration B17)
+from Pen (m). Untrimmed, that cell is a formula pointing at the first Raw Data
+Pen sample (depth_reference_index=0 default); after an air-gap trim it holds
+the mudline Pen value, so Excel Depth matches the Python series exactly.
 """
 
 from __future__ import annotations
@@ -60,6 +62,7 @@ CAL_TIP_AREA_CELL = "B13"       # Tip Area (mm²) — from .cdf "Tip Area (mm)" 
 CAL_ROD_DIAMETER_CELL = "B14"   # Rod Diameter (mm)
 CAL_UNIT_WEIGHT_CELL = "B15"    # Soil Unit Weight (kN/m³)
 CAL_NK_FACTOR_CELL = "B16"      # Nk bearing factor
+CAL_DEPTH_DATUM_CELL = "B17"    # Depth datum: Pen (m) taken as depth zero
 
 CAL_TIP_AREA_M2_CELL = "B19"   # Derived: Tip Area (m²) = B13 * 1e-6
 CAL_ROD_AREA_CELL = "B20"      # Derived: Rod Area (m²) = PI*(d/2)²*1e-6
@@ -148,6 +151,7 @@ def _build_raw_data_sheet(
     _label_value(ws, "A8", "Location", dataset.header_get("Location", default=""))
     _label_value(ws, "A9", "Data Type",
                  "Pre-calibrated engineering units from .cdf file")
+    _label_value(ws, "A10", "Depth Datum", metadata.depth_datum or "")
     _section_heading(ws, "A13", "Pre-calibrated Sample Data", span=9)
 
     headers = [
@@ -214,6 +218,14 @@ def _build_metadata_calibration_sheet(
     _label_value(ws, "A14", "Rod Diameter (mm)", calibration.rod_diameter_mm)
     _label_value(ws, "A15", "Soil Unit Weight (kN/m³)", calibration.unit_weight_kn_m3)
     _label_value(ws, "A16", "Nk Factor (qn,T-bar → Su)", calibration.nk_factor)
+    assert CAL_DEPTH_DATUM_CELL == "B17"
+    if calibration.depth_datum_m is not None:
+        # Air-gap trim: depth is zeroed at the mudline Pen value.
+        _label_value(ws, "A17", "Depth Datum — Mudline Pen (m)",
+                     calibration.depth_datum_m)
+    else:
+        _label_value(ws, "A17", "Depth Datum — first sample Pen (m)",
+                     f"='{RAW_SHEET}'!$C${RAW_TABLE_FIRST_DATA_ROW}")
 
     _section_heading(ws, "A18", "Derived Constants (formulas)", span=2)
     assert CAL_TIP_AREA_M2_CELL == "B19"
@@ -242,8 +254,8 @@ def _build_derived_data_sheet(
     column C (Pen m) and D (Tip MPa) and the Metadata & Calibration cells.
     A QA reviewer can edit any calibration value and the whole sheet recomputes.
 
-    Depth zeroing uses the first raw Pen (m) sample as the reference, matching
-    the Python compute_series default (depth_reference_index=0).
+    Depth zeroing subtracts the Depth Datum cell (the first raw Pen (m)
+    sample, or the mudline Pen after an air-gap trim), matching compute_series.
     """
     ws = wb.create_sheet(DERIVED_SHEET)
 
@@ -259,7 +271,7 @@ def _build_derived_data_sheet(
 
     n = len(dataset.timestamps)
     # Column C on Raw Data = Pen (m); column D = Tip (MPa Qc)
-    pen_first_ref = f"'{RAW_SHEET}'!$C${RAW_TABLE_FIRST_DATA_ROW}"
+    datum_ref = _abs_ref(CALC_SHEET, CAL_DEPTH_DATUM_CELL)
 
     unit_weight_ref = _abs_ref(CALC_SHEET, CAL_UNIT_WEIGHT_CELL)
     area_ratio_ref = _abs_ref(CALC_SHEET, CAL_AREA_RATIO_CELL)
@@ -278,10 +290,10 @@ def _build_derived_data_sheet(
         elapsed = series.elapsed_s[i]
         ws.cell(row=r, column=3, value=elapsed if elapsed is not None else "")
 
-        # D: Depth (m) = Pen[i] - Pen[0]
+        # D: Depth (m) = Pen[i] - Depth Datum
         depth_cell = f"D{r}"
         ws.cell(row=r, column=4,
-                value=f"=({pen_cell}-{pen_first_ref})")
+                value=f"=({pen_cell}-{datum_ref})")
 
         # E: Resistance (MPa) — reference the Tip MPa column directly
         resistance_cell = f"E{r}"
@@ -337,7 +349,7 @@ def _build_formula_reference_sheet(wb: Workbook) -> None:
     rod_d_ref = _abs_ref(CALC_SHEET, CAL_ROD_DIAMETER_CELL)
     unit_weight_ref = _abs_ref(CALC_SHEET, CAL_UNIT_WEIGHT_CELL)
     nk_ref = _abs_ref(CALC_SHEET, CAL_NK_FACTOR_CELL)
-    pen_first = f"'{RAW_SHEET}'!$C${RAW_TABLE_FIRST_DATA_ROW}"
+    datum_ref = _abs_ref(CALC_SHEET, CAL_DEPTH_DATUM_CELL)
 
     rows = [
         (
@@ -357,8 +369,9 @@ def _build_formula_reference_sheet(wb: Workbook) -> None:
         ),
         (
             "Depth [m]",
-            "Pen[i] [m] − Pen[0] [m]",
-            f"=('Raw Data'!Cr - {pen_first})",
+            "Pen[i] [m] − Depth Datum [m] (first sample Pen, or mudline Pen "
+            "when the air gap is trimmed)",
+            f"=('Raw Data'!Cr - {datum_ref})",
         ),
         (
             "Resistance [MPa]",

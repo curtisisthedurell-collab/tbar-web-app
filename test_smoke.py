@@ -17,7 +17,13 @@ import dataclasses
 import os
 
 from rdf_parser import parse_cdf_file
-from tbr_calc import CalibrationSettings, compute_series, detect_cycles
+from tbr_calc import (
+    CalibrationSettings,
+    compute_series,
+    detect_cycles,
+    header_start_depth_cm,
+    trim_air_gap,
+)
 from tbar_pdf import ReportMetadata, PlotAxisScale, build_pdf
 from tbar_excel import build_excel
 
@@ -394,7 +400,70 @@ def main():
         "live formulas, formula-chain cross-check matches tbr_calc exactly"
     )
 
+    check_air_gap_trim()
+
     print("\nALL SMOKE TESTS PASSED")
+
+
+def check_air_gap_trim():
+    """Air-gap trim drops samples above mudline and zeroes depth there.
+
+    Expected counts are from the client's own trim script output for this
+    file (303 samples, 0.302 m max penetration below mudline)."""
+    import io
+    from openpyxl import load_workbook
+    from tbar_excel import CALC_SHEET, CAL_DEPTH_DATUM_CELL, DERIVED_SHEET, RAW_SHEET
+
+    ds = parse_cdf_file(SAMPLE_FILE)
+    assert header_start_depth_cm(ds) == 10.0
+    trim = trim_air_gap(ds, 0.10)
+    t = trim.dataset
+    assert trim.original_count == 450 and trim.removed_count == 147
+    assert len(t.timestamps) == len(t.position_raw) == len(t.load_raw) == 303
+    for col, vals in t.extra_columns.items():
+        assert len(vals) == 303, col
+    assert min(t.position_raw) >= 0.10 - 1e-9
+    assert len(ds.timestamps) == 450  # source dataset left untouched
+
+    cal = CalibrationSettings.from_dataset(ds)
+    cal.depth_datum_m = trim.mudline_pen_m
+    series = compute_series(t, cal)
+    assert approx(max(series.depth_m), 0.3025, tol=1e-9), max(series.depth_m)
+    assert min(series.depth_m) >= 0.0
+    # Overburden is computed from depth below mudline, not from the probe start.
+    max_i = series.depth_m.index(max(series.depth_m))
+    expected_ob = (cal.unit_weight_kn_m3 * 0.3025 * cal.rod_area_m2
+                   / cal.projected_area_m2 / 1000.0)
+    assert approx(series.overburden_mpa[max_i], expected_ob, tol=1e-12)
+    assert series.elapsed_s[0] == 0.0
+
+    # Start depth deeper than the whole trace is rejected, not silently empty.
+    try:
+        trim_air_gap(ds, 5.0)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("trim below the deepest sample should raise")
+
+    # Excel: depth datum cell holds the mudline Pen and depth formulas use it.
+    buf = io.BytesIO()
+    build_excel(buf, t, ReportMetadata(depth_datum="Mudline at 10 cm"), cal, series)
+    wb = load_workbook(io.BytesIO(buf.getvalue()))
+    assert approx(wb[CALC_SHEET][CAL_DEPTH_DATUM_CELL].value, 0.10)
+    assert "$B$17" in wb[DERIVED_SHEET]["D2"].value, wb[DERIVED_SHEET]["D2"].value
+    assert wb[RAW_SHEET]["B10"].value == "Mudline at 10 cm"
+    # Re-evaluate the depth formula for the deepest row by hand.
+    assert approx(t.position_raw[max_i] - 0.10, series.depth_m[max_i])
+
+    # Untrimmed workbook: datum cell is a formula pointing at the first Pen.
+    buf = io.BytesIO()
+    cal0 = CalibrationSettings.from_dataset(ds)
+    build_excel(buf, ds, ReportMetadata(), cal0, compute_series(ds, cal0))
+    wb = load_workbook(io.BytesIO(buf.getvalue()))
+    assert wb[CALC_SHEET][CAL_DEPTH_DATUM_CELL].value == "='Raw Data'!$C$15"
+
+    print("[OK] air-gap trim: 147/450 samples removed, depth zeroed at mudline, "
+          "Excel datum cell + formulas consistent")
 
 
 if __name__ == "__main__":

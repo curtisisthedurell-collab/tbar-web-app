@@ -15,6 +15,14 @@ Depth zeroing:
     Pen values in the .cdf file are absolute readings from the start of the
     test; zeroing at the first sample makes depth relative to the surface.
 
+Air-gap trim (optional, see ``trim_air_gap``):
+    Depth [m] = Pen [m] - Mudline Pen [m]   (samples with Pen < Mudline dropped)
+
+    The probe usually starts some distance above the seabed / sample surface;
+    the .cdf header records this as "Sample Start Depth (cm)". Trimming drops
+    every sample shallower than that Pen and zeroes depth at it, so depth
+    (and therefore the overburden correction) is measured below mudline.
+
 Overburden correction:
     Overburden [MPa]
         = Unit Weight [kN/m³] × Depth [m] × (Rod Area [m²] / Tip Area [m²]) / 1000
@@ -69,6 +77,9 @@ class CalibrationSettings:
     unit_weight_kn_m3: float = DEFAULT_UNIT_WEIGHT_KN_M3
     nk_factor: float = DEFAULT_NK_FACTOR
     depth_reference_index: int = 0
+    # When set, depth is zeroed at this absolute Pen value (the mudline after
+    # an air-gap trim) instead of at Pen[depth_reference_index].
+    depth_datum_m: Optional[float] = None
 
     @classmethod
     def from_dataset(cls, dataset: TbarDataset) -> "CalibrationSettings":
@@ -349,8 +360,11 @@ def compute_series(dataset: TbarDataset, cal: CalibrationSettings) -> ComputedSe
 
     pen = list(dataset.position_raw)           # Pen (m) from .cdf
     if pen:
-        ref_idx = min(max(cal.depth_reference_index, 0), len(pen) - 1)
-        ref = pen[ref_idx]
+        if cal.depth_datum_m is not None:
+            ref = cal.depth_datum_m
+        else:
+            ref_idx = min(max(cal.depth_reference_index, 0), len(pen) - 1)
+            ref = pen[ref_idx]
         depth_m = [p - ref for p in pen]
     else:
         depth_m = []
@@ -369,4 +383,77 @@ def compute_series(dataset: TbarDataset, cal: CalibrationSettings) -> ComputedSe
         qnt_mpa=qnt_mpa,
         su_kpa=su_kpa,
         cycles=cycles,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Air-gap trim
+# ---------------------------------------------------------------------------
+
+SAMPLE_START_DEPTH_HEADER = "Sample Start Depth (cm)"
+
+
+def header_start_depth_cm(dataset: TbarDataset) -> Optional[float]:
+    """The "Sample Start Depth (cm)" header value -- the air gap between the
+    probe's start position and the mudline -- or None if absent."""
+    return dataset.header_get_float(SAMPLE_START_DEPTH_HEADER, default=None)
+
+
+@dataclass
+class TrimResult:
+    """Outcome of :func:`trim_air_gap`."""
+
+    dataset: TbarDataset
+    mudline_pen_m: float
+    original_count: int
+    removed_count: int
+
+
+def trim_air_gap(dataset: TbarDataset, start_depth_m: float) -> TrimResult:
+    """Return a copy of ``dataset`` with every sample shallower than
+    ``start_depth_m`` (absolute Pen) removed -- the air gap above mudline.
+
+    Every per-sample list (timestamps, Pen, Tip and the extra .cdf columns)
+    is filtered with the same mask, so rows stay aligned. Pair the result
+    with ``CalibrationSettings(depth_datum_m=start_depth_m)`` so depth is
+    zeroed at the mudline itself rather than at the first retained sample.
+
+    Raises ValueError if the start depth is negative or no sample reaches it.
+    """
+    if start_depth_m < 0:
+        raise ValueError(f"Start depth must not be negative (got {start_depth_m:g} m).")
+    pen = list(dataset.position_raw)
+    n = len(pen)
+    # Tiny tolerance so a sample sitting exactly on the mudline (Pen is
+    # stored to 0.1 mm) is never lost to float round-off.
+    keep = [i for i, p in enumerate(pen) if p is not None and p >= start_depth_m - 1e-9]
+    if not keep:
+        max_pen = max((p for p in pen if p is not None), default=0.0)
+        raise ValueError(
+            f"No samples at or below the start depth of {start_depth_m * 100:g} cm "
+            f"(the deepest Pen reading is {max_pen * 100:.1f} cm)."
+        )
+
+    def pick(values):
+        values = list(values)
+        return [values[i] for i in keep if i < len(values)]
+
+    trimmed = TbarDataset(
+        source_path=dataset.source_path,
+        header=dict(dataset.header),
+        sensors=dict(dataset.sensors),
+        load_sensor=dataset.load_sensor,
+        position_sensor=dataset.position_sensor,
+        timestamps=pick(dataset.timestamps),
+        load_raw=pick(dataset.load_raw),
+        position_raw=pick(dataset.position_raw),
+        step_boundaries=[],
+        extra_columns={k: pick(v) for k, v in dataset.extra_columns.items()},
+        is_precalculated=dataset.is_precalculated,
+    )
+    return TrimResult(
+        dataset=trimmed,
+        mudline_pen_m=start_depth_m,
+        original_count=n,
+        removed_count=n - len(keep),
     )

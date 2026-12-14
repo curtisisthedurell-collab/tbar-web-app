@@ -44,7 +44,13 @@ from matplotlib.ticker import MultipleLocator
 import streamlit as st
 
 from rdf_parser import parse_cdf_bytes
-from tbr_calc import CalibrationSettings, compute_series, initial_withdrawal_end_index
+from tbr_calc import (
+    CalibrationSettings,
+    compute_series,
+    header_start_depth_cm,
+    initial_withdrawal_end_index,
+    trim_air_gap,
+)
 from tbar_excel import build_excel
 from tbar_pdf import DEPTH_TICK_STEP_M, PlotAxisScale, ReportMetadata, build_pdf
 from tbar_plotting import plot_series_by_cycle
@@ -155,6 +161,10 @@ def seed_form_defaults(dataset, base_cal: CalibrationSettings) -> None:
     }
     for key, value in defaults.items():
         st.session_state[key] = value
+    # Air-gap trim: on by default whenever the header records a start depth.
+    start_cm = header_start_depth_cm(dataset)
+    st.session_state["trim_on"] = bool(start_cm and start_cm > 0)
+    st.session_state["trim_start_cm"] = float(start_cm) if start_cm else 0.0
 
 
 def read_calibration(base: CalibrationSettings) -> CalibrationSettings:
@@ -372,6 +382,33 @@ if uploaded is not None:
         st.error("No sample rows found — is this a valid .cdf export?")
         st.stop()
 
+    with st.sidebar:
+        st.subheader("Air gap")
+        st.checkbox(
+            "Trim air gap (start depth at mudline)", key="trim_on",
+            help="Drops every sample shallower than the start depth below and "
+                 "zeroes depth there, so depth (and the overburden "
+                 "correction) is measured below mudline. Pre-filled from the "
+                 "file header 'Sample Start Depth (cm)'. Turn off for a file "
+                 "that has already been trimmed and re-zeroed.",
+        )
+        st.number_input(
+            "Mudline / start depth (cm)", min_value=0.0, max_value=500.0,
+            step=0.5, format="%g", key="trim_start_cm",
+            disabled=not st.session_state.get("trim_on"),
+        )
+
+# The dataset actually processed: the raw file, or its air-gap-trimmed copy.
+work_dataset = dataset
+trim = None
+if dataset is not None and st.session_state.get("trim_on"):
+    try:
+        trim = trim_air_gap(dataset, float(st.session_state["trim_start_cm"]) / 100.0)
+    except ValueError as exc:
+        st.error(f"Air-gap trim failed: {exc}")
+        st.stop()
+    work_dataset = trim.dataset
+
 with st.sidebar:
     st.divider()
     st.subheader("Logos (PDF footer)")
@@ -505,6 +542,15 @@ if dataset is None:
 st.success(
     f"Loaded **{uploaded.name}** — {len(dataset.timestamps):,} samples."
 )
+if trim is not None:
+    st.info(
+        f"**Air gap trimmed at {trim.mudline_pen_m * 100:g} cm:** removed "
+        f"{trim.removed_count:,} of {trim.original_count:,} samples above "
+        f"mudline; {len(work_dataset.timestamps):,} remain. Depth is now "
+        f"measured below mudline."
+    )
+else:
+    st.caption("Air gap not trimmed — depth is measured from the first sample.")
 
 form_left, form_right = st.columns(2, gap="medium")
 with form_left:
@@ -532,6 +578,8 @@ st.text_area("Comments", key="md_comments", height=68)
 
 # ---- Compute ----------------------------------------------------------------
 calibration = read_calibration(base_cal)
+if trim is not None:
+    calibration.depth_datum_m = trim.mudline_pen_m
 if calibration.nk_factor <= 0:
     st.error(
         f"Nk Factor must be greater than 0 (got {calibration.nk_factor:g}). "
@@ -539,7 +587,7 @@ if calibration.nk_factor <= 0:
     )
     st.stop()
 try:
-    series = compute_series(dataset, calibration)
+    series = compute_series(work_dataset, calibration)
 except Exception as exc:
     st.error(f"Calculation failed: {exc}")
     st.stop()
@@ -554,14 +602,15 @@ depth_scale, time_scale, qa_scale = read_plot_scales()
 max_depth_m = max(series.depth_m) if series.depth_m else 0.0
 n_cycles = sum(1 for seg in series.cycles if seg.kind == "cycle")
 max_tilt = None
-tilt_vals = [v for v in dataset.extra_columns.get("combined_tilt_deg", [])
+tilt_vals = [v for v in work_dataset.extra_columns.get("combined_tilt_deg", [])
              if v is not None]
 if tilt_vals:
     max_tilt = max(tilt_vals)
 
 m1, m2, m3, m4 = st.columns(4)
-m1.metric("Samples", f"{len(dataset.timestamps):,}")
-m2.metric("Max penetration", f"{max_depth_m:.3f} m")
+m1.metric("Samples", f"{len(work_dataset.timestamps):,}")
+m2.metric("Max penetration" + (" (BML)" if trim is not None else ""),
+          f"{max_depth_m:.3f} m")
 m3.metric("Remolding cycles", n_cycles)
 if max_tilt is not None:
     m4.metric("Max combined tilt", f"{max_tilt:.1f}°")
@@ -602,6 +651,14 @@ render_plot(plot_col_4, record_idx, series.depth_m, series.cycles,
 _company_logo = company_logo_file.getvalue() if company_logo_file is not None else _DEFAULT_COMPANY_LOGO
 _client_logo = client_logo_file.getvalue() if client_logo_file is not None else _DEFAULT_CLIENT_LOGO
 metadata = read_report_metadata(res_label, _company_logo, _client_logo)
+if trim is not None:
+    metadata.depth_datum = (
+        f"Mudline at {trim.mudline_pen_m * 100:g} cm "
+        f"(air gap trimmed, {trim.removed_count:,} of "
+        f"{trim.original_count:,} samples removed)"
+    )
+else:
+    metadata.depth_datum = "First sample (air gap not trimmed)"
 
 # Placeholders are filled with a disabled button *before* the (slow) PDF/Excel
 # generation below, so a stale download button from the previous run's edited
@@ -628,7 +685,7 @@ try:
 except Exception as exc:
     st.error(f"PDF export failed: {exc}")
 try:
-    xlsx_bytes = build_excel_bytes(dataset, metadata, calibration, series)
+    xlsx_bytes = build_excel_bytes(work_dataset, metadata, calibration, series)
 except Exception as exc:
     st.error(f"Excel export failed: {exc}")
 
