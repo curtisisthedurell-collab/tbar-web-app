@@ -20,6 +20,7 @@ See :func:`tbr_calc.detect_cycles` for how segments are identified.
 
 from __future__ import annotations
 
+import re
 from typing import List, Optional, Sequence
 
 from matplotlib.lines import Line2D
@@ -273,3 +274,49 @@ def plot_static_cyclic_overlay(
     if legend_kwargs:
         kwargs.update(legend_kwargs)
     ax.legend(handles, labels, **kwargs)
+
+
+def plot_time_depth_stack(
+    ax_top,
+    ax_depth,
+    elapsed_s: Sequence[Optional[float]],
+    values: Sequence[float],
+    depth_m: Sequence[float],
+    cycles: List[CycleSegment],
+    value_label: str,
+    single_color: Optional[str] = None,
+    linewidth: float = 1.0,
+    depth_linewidth: float = 1.0,
+    legend_kwargs: Optional[dict] = None,
+) -> None:
+    """Resistance vs Time on ``ax_top`` with Depth vs Time beneath it on
+    ``ax_depth`` (create the pair with ``sharex=True``), in the stacked
+    "Uniplot" style: each stroke in the depth trace sits directly under its
+    resistance trace. Both panels use the same colouring (cycle colours, or
+    ``single_color``); the legend, if any, is on the top panel only. Both
+    panels show their own labelled time and value axes, over the same time
+    range. The depth axis is inverted (deeper is lower)."""
+    # Cycle-coloured traces carry one legend entry per cycle (25+ on a
+    # typical test): park the legend outside, right of the top panel, in two
+    # columns when long, so it never squashes the panels.
+    lkw = dict(legend_kwargs or {})
+    lkw.update(loc="upper left", bbox_to_anchor=(1.01, 1.0), borderaxespad=0.0,
+               ncol=2 if len(cycles) > 12 else 1)
+    plot_series_by_cycle(
+        ax_top, elapsed_s, values, cycles, linewidth=linewidth,
+        show_legend=True, legend_kwargs=lkw, single_color=single_color,
+    )
+    plot_series_by_cycle(
+        ax_depth, elapsed_s, depth_m, cycles, linewidth=depth_linewidth,
+        show_legend=False, single_color=single_color,
+    )
+    title = re.sub(r"\s*\([^)]*\)", "", value_label).strip()
+    ax_top.set_ylabel(value_label)
+    ax_top.set_title(f"{title} vs Time")
+    ax_depth.set_ylabel("Depth (m)")
+    ax_depth.set_xlabel("Time (s)")
+    ax_depth.set_title("Depth vs Time")
+    # Each panel carries its own labelled time axis (``sharex`` would hide
+    # the top one's tick labels); the shared axis keeps their ranges equal.
+    ax_top.set_xlabel("Time (s)")
+    ax_top.tick_params(labelbottom=True)

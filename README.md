@@ -10,9 +10,9 @@ data:
    acquisition software itself, so no raw sensor calibration is required.
 2. Report metadata and calibration/geometry forms pre-fill from the file's
    header section and stay fully editable.
-3. Live previews of (qn,T-bar or Su) vs Depth and vs Time, Initial Push and
-   Retraction Su, and Depth vs Data Record, with per-axis auto/min/max scale
-   controls. With a static test loaded, combined **qn,T-bar and Su vs Depth**
+3. Live previews of (qn,T-bar or Su) vs Depth, Initial Push and Retraction
+   Su, and (qn,T-bar or Su) vs Time with **Depth vs Time** beneath it on the
+   same time axis, with per-axis auto/min/max scale controls. With a static test loaded, combined **qn,T-bar and Su vs Depth**
    plots show the static test (green), the cyclic test (blue) and its final
    N cycles (red).
 4. Download the landscape **PDF lab report** and the auditable live-formula
@@ -46,11 +46,12 @@ cycles, with the final withdrawal cut where it leaves the cycling zone.
 
 | | Single test | Static + cyclic |
 | --- | --- | --- |
-| **PDF** | 2 pages, *Cyclic T-Bar Test Report*: resistance vs Depth + Initial Push and Retraction Su; resistance vs Time + Depth vs Data Record | 3 pages, *Static and Cyclic T-Bar Test Report*: static + cyclic qn,T-bar and Su vs Depth; cyclic qn,T-bar and Su vs Time; cyclic Depth vs Data Record |
+| **PDF** | 2 pages, *Cyclic T-Bar Test Report*: resistance vs Depth + Initial Push and Retraction Su; resistance vs Time with Depth vs Time beneath (full width) | 3 pages, *Static and Cyclic T-Bar Test Report*: static + cyclic qn,T-bar and Su vs Depth; cyclic qn,T-bar vs Time with Depth vs Time beneath; cyclic Su vs Time with Depth vs Time beneath |
 | **Excel** | Raw Data, Metadata & Calibration, Derived Data, Formula Reference | adds Static Raw Data and Static Derived Data |
 
-The PDF title card records the **Depth Datum** (mudline / trim used) and the
-**Smoothing** applied. In the workbook every derived column is a live Excel
+The PDF title card records the **Depth Datum** (mudline / trim used), the
+**Smoothing** applied and the **Box Core Recovery** typed by the processor
+(also saved in the workbook). In the workbook every derived column is a live Excel
 formula: depth references a Depth Datum cell (`B17`, plus `B24` for the
 static test), smoothed columns are `AVERAGE()` formulas over each sample's
 window, and the cycle column uses the rig convention ("Cycle 1 push",

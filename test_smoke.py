@@ -160,8 +160,8 @@ def main():
     assert os.path.isfile(OUTPUT_PDF)
     print(f"[OK] pdf builder: wrote {OUTPUT_PDF} ({os.path.getsize(OUTPUT_PDF)} bytes)")
 
-    # A manual (non-auto) qa_scale for the page 2 Depth vs Data Record plot
-    # must be accepted without error and still produce a valid two-page PDF
+    # A manual (non-auto) qa_scale for the page 2 Depth vs Time panel (only
+    # its depth Y limits are used) must be accepted and produce a valid PDF
     # (qa_scale is optional -- the call above omitted it entirely, relying
     # on the auto default; this exercises the explicit-limits path).
     build_pdf(
@@ -180,7 +180,7 @@ def main():
         cycles=series.cycles,
     )
     assert os.path.isfile(OUTPUT_PDF)
-    print("[OK] pdf builder: accepts an explicit qa_scale for the page 2 QA plot")
+    print("[OK] pdf builder: accepts an explicit qa_scale for the page 2 Depth vs Time panel")
 
     # single_color must be accepted and produce a valid PDF too (draws every
     # plot -- including the page 2 QA plot -- as one uniform-color trace
@@ -234,10 +234,11 @@ def main():
     images = doc[0].get_images()
     assert len(images) == 2, f"Expected 2 embedded plot images on page 1, found {len(images)}"
     page2_images = doc[1].get_images()
-    assert len(page2_images) == 2, f"Expected 2 embedded plot images on page 2, found {len(page2_images)}"
+    assert len(page2_images) == 1, f"Expected 1 full-width time/depth stack on page 2, found {len(page2_images)}"
 
     doc.close()
-    print("[OK] pdf validation: no editable form fields, fixed text present, 2 pages / 4 plot images found")
+    print("[OK] pdf validation: no editable form fields, fixed text present, "
+          "2 pages: 2 depth plots, then a full-width time + depth-vs-time stack")
 
     # ---- Excel workbook builder (auditable, formula-driven QA export) --
     build_excel(
@@ -409,6 +410,7 @@ def main():
     check_rig_cycles_and_overlay()
     check_combined_pdf()
     check_combined_excel()
+    check_time_depth_stack()
 
     print("\nALL SMOKE TESTS PASSED")
 
@@ -595,8 +597,9 @@ def check_rig_cycles_and_overlay():
 
 
 def check_combined_pdf():
-    """Three-page static + cyclic report: title on every page, 2 + 2 + 1
-    plot images, fixed text only (no form fields)."""
+    """Three-page static + cyclic report: title on every page, 2 depth plots
+    then one full-width time + depth-vs-time stack on each of pages 2 and 3,
+    fixed text only (no form fields)."""
     import io
     import fitz
     from tbar_pdf import REPORT_TITLE_COMBINED, build_combined_pdf
@@ -620,7 +623,7 @@ def check_combined_pdf():
     doc = fitz.open(stream=buf.getvalue(), filetype="pdf")
     assert doc.page_count == 3, doc.page_count
     images_per_page = [len(page.get_images()) for page in doc]
-    assert images_per_page == [2, 2, 1], images_per_page
+    assert images_per_page == [2, 1, 1], images_per_page
     for i, page in enumerate(doc, start=1):
         text = page.get_text()
         assert REPORT_TITLE_COMBINED in text, (i, text[:200])
@@ -629,7 +632,7 @@ def check_combined_pdf():
     page1 = doc[0].get_text()
     assert "Mudline at 10 cm" in page1
     assert "BOX CORE RECOVERY" in page1 and "32 cm" in page1, page1[:400]
-    print("[OK] combined pdf: 3 pages, 'STATIC AND CYCLIC' title, 2/2/1 plots, "
+    print("[OK] combined pdf: 3 pages, 'STATIC AND CYCLIC' title, 2/1/1 plots, "
           "no form fields")
 
 
@@ -722,6 +725,31 @@ def check_header_fallback():
     assert ds.header_get("Client Name", "Client", default="-") == "-"
     assert ds.header_get_float("Client Name", default=1.5) == 1.5
     print("[OK] header lookup: blank fields fall through to the next key")
+
+
+def check_time_depth_stack():
+    """The stacked time plot: resistance on top, Depth vs Time beneath on
+    the SAME time axis, depth inverted, legend kept off the panels."""
+    import matplotlib.pyplot as plt
+    from tbar_plotting import plot_time_depth_stack
+
+    ds = parse_cdf_file(CYCLIC_FILE)
+    series = compute_series(ds, CalibrationSettings.from_dataset(ds))
+    fig, (top, bottom) = plt.subplots(2, 1, sharex=True, layout="constrained")
+    plot_time_depth_stack(top, bottom, series.elapsed_s, series.qnt_mpa,
+                          series.depth_m, series.cycles, "qn,T-bar (MPa)")
+    bottom.invert_yaxis()
+    assert top.get_title() == "qn,T-bar vs Time" and bottom.get_title() == "Depth vs Time"
+    assert bottom.get_xlabel() == "Time (s)" and bottom.get_ylabel() == "Depth (m)"
+    assert top.get_xlabel() == "Time (s)"  # each panel has its own time axis
+    assert all(t.get_visible() for t in top.get_xticklabels())
+    assert top.get_xlim() == bottom.get_xlim()  # shared time axis
+    t_max = max(t for t in series.elapsed_s if t is not None)
+    assert bottom.get_xlim()[1] >= t_max * 0.99
+    legend = top.get_legend()
+    assert legend is not None and legend.get_bbox_to_anchor().x0 > top.get_position().x1 * 0.9
+    plt.close(fig)
+    print("[OK] time/depth stack: shared time axis, depth beneath, legend outside the panels")
 
 
 if __name__ == "__main__":

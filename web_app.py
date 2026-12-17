@@ -63,7 +63,9 @@ from tbar_pdf import (
     build_combined_pdf,
     build_pdf,
 )
-from tbar_plotting import plot_series_by_cycle, plot_static_cyclic_overlay
+from tbar_plotting import (
+    plot_series_by_cycle, plot_static_cyclic_overlay, plot_time_depth_stack,
+)
 
 APP_TITLE = "Mini T-Bar Processing Tool"
 
@@ -281,8 +283,8 @@ def read_report_metadata(
 def build_pdf_bytes(metadata, series, values, depth_scale, time_scale, qa_scale,
                      single_color=None, highlight_last_n_cycles=None,
                      highlight_color="#ff0000",
-                     depth_linewidth=1.3, initial_su_linewidth=1.3,
-                     time_linewidth=1.3, qa_linewidth=1.3) -> bytes:
+                     depth_linewidth=1.0, initial_su_linewidth=1.0,
+                     time_linewidth=1.0, qa_linewidth=1.0) -> bytes:
     buf = io.BytesIO()
     build_pdf(
         output_path=buf,
@@ -309,8 +311,8 @@ def build_pdf_bytes(metadata, series, values, depth_scale, time_scale, qa_scale,
 def build_combined_pdf_bytes(metadata, cyclic, static, depth_scale, time_scale,
                              qa_scale, single_color=None,
                              highlight_last_n_cycles=None,
-                             highlight_color="#ff0000", depth_linewidth=1.3,
-                             time_linewidth=1.3, qa_linewidth=1.3) -> bytes:
+                             highlight_color="#ff0000", depth_linewidth=1.0,
+                             time_linewidth=1.0, qa_linewidth=1.0) -> bytes:
     buf = io.BytesIO()
     build_combined_pdf(
         output_path=buf, metadata=metadata, cyclic=cyclic, static=static,
@@ -388,6 +390,37 @@ def render_plot(container, x_values, y_values, cycles, xlabel, ylabel, title,
     elif invert_y:
         ax.invert_yaxis()
     fig.tight_layout()
+    container.pyplot(fig, use_container_width=True)
+    plt.close(fig)
+
+
+def render_time_stack(container, elapsed_s, values, depth_m, cycles,
+                      value_label, time_scale: PlotAxisScale,
+                      depth_scale: PlotAxisScale, single_color, linewidth,
+                      depth_linewidth) -> None:
+    """Full-width resistance vs Time with Depth vs Time beneath it on the
+    same time axis -- the same layout as the PDF's time pages."""
+    fig, (ax_top, ax_depth) = plt.subplots(
+        2, 1, sharex=True, figsize=(10.5, 5.6), dpi=130,
+        gridspec_kw=dict(height_ratios=[3, 2]), layout="constrained",
+    )
+    plot_time_depth_stack(
+        ax_top, ax_depth, elapsed_s, values, depth_m, cycles, value_label,
+        single_color=single_color, linewidth=linewidth,
+        depth_linewidth=depth_linewidth, legend_kwargs=dict(fontsize=6.5),
+    )
+    ax_depth.yaxis.set_major_locator(MultipleLocator(DEPTH_TICK_STEP_M))
+    _style_axes(ax_top)
+    _style_axes(ax_depth)
+    if not time_scale.x_auto and time_scale.x_min is not None and time_scale.x_max is not None:
+        ax_depth.set_xlim(time_scale.x_min, time_scale.x_max)
+    if not time_scale.y_auto and time_scale.y_min is not None and time_scale.y_max is not None:
+        ax_top.set_ylim(time_scale.y_min, time_scale.y_max)
+    if not depth_scale.y_auto and depth_scale.y_min is not None and depth_scale.y_max is not None:
+        lo, hi = sorted((depth_scale.y_min, depth_scale.y_max))
+        ax_depth.set_ylim(hi, lo)
+    else:
+        ax_depth.invert_yaxis()
     container.pyplot(fig, use_container_width=True)
     plt.close(fig)
 
@@ -638,20 +671,20 @@ with st.sidebar:
         "read. Applies to both the previews below and the PDF report."
     )
     lw_depth = st.number_input(
-        "Depth plot", min_value=0.3, max_value=4.0, value=1.3, step=0.1,
+        "Depth plot", min_value=0.3, max_value=4.0, value=1.0, step=0.1,
         key="lw_depth",
     )
     lw_initial_su = st.number_input(
-        "Initial Su plot", min_value=0.3, max_value=4.0, value=1.3, step=0.1,
+        "Initial Su plot", min_value=0.3, max_value=4.0, value=1.0, step=0.1,
         key="lw_initial_su",
     )
     lw_time = st.number_input(
-        "Time plot", min_value=0.3, max_value=4.0, value=1.3, step=0.1,
-        key="lw_time",
+        "Time plot (qn,T-bar / Su)", min_value=0.3, max_value=4.0, value=1.0,
+        step=0.1, key="lw_time",
     )
     lw_qa = st.number_input(
-        "Depth vs Data Record (QA plot)", min_value=0.3, max_value=4.0,
-        value=1.3, step=0.1, key="lw_qa",
+        "Depth vs Time", min_value=0.3, max_value=4.0,
+        value=1.0, step=0.1, key="lw_qa",
     )
     st.divider()
     st.subheader("Axis scales")
@@ -666,7 +699,8 @@ with st.sidebar:
         c1.text_input("Min", key="dy_min")
         c2.text_input("Max", key="dy_max")
     with st.expander("Time plot"):
-        st.caption("X: time  |  Y: resistance")
+        st.caption("X: time (also the Depth vs Time panel)  |  Y: resistance "
+                   "(single-test report only)")
         st.checkbox("Auto X", value=True, key="tx_auto")
         c1, c2 = st.columns(2)
         c1.text_input("Min", key="tx_min")
@@ -675,12 +709,8 @@ with st.sidebar:
         c1, c2 = st.columns(2)
         c1.text_input("Min", key="ty_min")
         c2.text_input("Max", key="ty_max")
-    with st.expander("Depth vs Data Record (PDF page 2 QA plot)"):
-        st.caption("X: data record #  |  Y: depth (inverted)")
-        st.checkbox("Auto X", value=True, key="qx_auto")
-        c1, c2 = st.columns(2)
-        c1.text_input("Min", key="qx_min")
-        c2.text_input("Max", key="qx_max")
+    with st.expander("Depth vs Time"):
+        st.caption("Y: depth (inverted)  |  X follows the Time plot")
         st.checkbox("Auto Y", value=True, key="qy_auto")
         c1, c2 = st.columns(2)
         c1.text_input("Min", key="qy_min")
@@ -854,27 +884,28 @@ render_plot(plot_col_1, values, series.depth_m, series.cycles,
             highlight_last_n_cycles=highlight_last_n_cycles,
             highlight_color=highlight_color, y_tick_step=DEPTH_TICK_STEP_M,
             linewidth=lw_depth)
-render_plot(plot_col_2, series.elapsed_s, values, series.cycles,
-            "Time (s)", res_label, f"{_title_label} vs Time",
-            time_scale, invert_y=False,
-            legend_kwargs=dict(loc="upper right"), single_color=trace_color,
-            linewidth=lw_time)
-
-plot_col_3, plot_col_4 = st.columns(2)
 initial_end_idx = initial_withdrawal_end_index(series.depth_m, series.cycles)
 initial_depth = series.depth_m[:initial_end_idx + 1]
 initial_su = series.su_kpa[:initial_end_idx + 1]
-record_idx = list(range(len(series.depth_m)))
-render_plot(plot_col_3, initial_su, initial_depth, [],
+render_plot(plot_col_2, initial_su, initial_depth, [],
             "Su (kPa)", "Depth (m)", "Initial Push and Retraction Su vs Depth",
             PlotAxisScale(), invert_y=True, y_tick_step=DEPTH_TICK_STEP_M,
             single_color=trace_color or "#1f4e79",
             linewidth=lw_initial_su)
-render_plot(plot_col_4, record_idx, series.depth_m, series.cycles,
-            "Data Record #", "Depth (m)", "Depth vs Data Record",
-            qa_scale, invert_y=True, y_tick_step=DEPTH_TICK_STEP_M,
-            single_color=trace_color,
-            linewidth=lw_qa)
+
+# Time plots with Depth vs Time beneath, as on the PDF's time pages: both
+# qn,T-bar and Su (time limits only) in combined mode, else the chosen series.
+if static_series is not None:
+    _time_x_only = PlotAxisScale(x_auto=time_scale.x_auto,
+                                 x_min=time_scale.x_min, x_max=time_scale.x_max)
+    _stacks = [(series.qnt_mpa, "qn,T-bar (MPa)", _time_x_only),
+               (series.su_kpa, "Undrained Shear Strength, Su (kPa)", _time_x_only)]
+else:
+    _stacks = [(values, res_label, time_scale)]
+for _vals, _label, _tscale in _stacks:
+    render_time_stack(st, series.elapsed_s, _vals, series.depth_m,
+                      series.cycles, _label, _tscale, qa_scale, trace_color,
+                      lw_time, lw_qa)
 
 # ---- Exports ----------------------------------------------------------------
 _company_logo = company_logo_file.getvalue() if company_logo_file is not None else _DEFAULT_COMPANY_LOGO

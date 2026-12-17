@@ -204,6 +204,9 @@ def check_app_session_flows() -> None:
         # Remove the cyclic file and add it back: forms re-seeded, trim on.
         files.clear(); files["cyclic"] = ("c.cdf", small)
         at = app(); ok(at)
+        # Default trace thickness is 1.0 for every plot.
+        for key in ("lw_depth", "lw_initial_su", "lw_time", "lw_qa"):
+            assert at.number_input(key=key).value == 1.0, (key, at.number_input(key=key).value)
         files.pop("cyclic"); at.run()
         files["cyclic"] = ("c.cdf", small); at.run(); ok(at)
         assert at.session_state["md_location"] == "Bonaccia NW - Clara SE"

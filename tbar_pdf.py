@@ -41,7 +41,9 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas as pdfcanvas
 
 from tbr_calc import ComputedSeries, CycleSegment, initial_withdrawal_end_index
-from tbar_plotting import plot_series_by_cycle, plot_static_cyclic_overlay
+from tbar_plotting import (
+    plot_series_by_cycle, plot_static_cyclic_overlay, plot_time_depth_stack,
+)
 
 
 PAGE_SIZE = landscape(A4)  # 842 x 595 pt landscape
@@ -132,7 +134,7 @@ def _render_resistance_depth_png(
     single_color: Optional[str] = None,
     highlight_last_n_cycles: Optional[int] = None,
     highlight_color: str = "#ff0000",
-    linewidth: float = 1.3,
+    linewidth: float = 1.0,
 ) -> bytes:
     fig, ax = plt.subplots(figsize=(width_in, height_in), dpi=220)
     fig.patch.set_facecolor("white")
@@ -175,7 +177,7 @@ def _render_initial_su_depth_png(
     width_in: float,
     height_in: float,
     single_color: str = "#1f4e79",
-    linewidth: float = 1.3,
+    linewidth: float = 1.0,
 ) -> bytes:
     """Su vs Depth for the initial push and first withdrawal only, cut off
     before the first remolding cycle begins -- so the intact (peak) Su at
@@ -323,98 +325,54 @@ def _draw_plot_pair(
     )
 
 
-def _render_resistance_time_png(
+def _render_time_stack_png(
     elapsed_s: Sequence[Optional[float]],
-    resistance_series: Sequence[float],
-    resistance_label: str,
-    scale: PlotAxisScale,
-    width_in: float,
-    height_in: float,
-    cycles: Optional[List[CycleSegment]] = None,
-    single_color: Optional[str] = None,
-    highlight_last_n_cycles: Optional[int] = None,
-    highlight_color: str = "#ff0000",
-    linewidth: float = 1.3,
-) -> bytes:
-    fig, ax = plt.subplots(figsize=(width_in, height_in), dpi=220)
-    fig.patch.set_facecolor("white")
-    plot_series_by_cycle(
-        ax, elapsed_s, resistance_series, cycles or [],
-        linewidth=linewidth, show_legend=True,
-        legend_kwargs=dict(fontsize=6.5, loc="upper right", framealpha=0.92),
-        single_color=single_color,
-        highlight_last_n_cycles=highlight_last_n_cycles,
-        highlight_color=highlight_color,
-    )
-    ax.set_xlabel("Time (s)")
-    ax.set_ylabel(resistance_label)
-    _title_label = re.sub(r'\s*\([^)]*\)', '', resistance_label).strip()
-    ax.set_title(f"{_title_label} vs Time", fontsize=10.5, pad=8)
-    _style_axes(ax)
-
-    if not scale.x_auto and scale.x_min is not None and scale.x_max is not None:
-        ax.set_xlim(scale.x_min, scale.x_max)
-    if not scale.y_auto and scale.y_min is not None and scale.y_max is not None:
-        ax.set_ylim(scale.y_min, scale.y_max)
-
-    fig.tight_layout()
-    buf = io.BytesIO()
-    fig.savefig(buf, format="png")
-    plt.close(fig)
-    return buf.getvalue()
-
-
-def _render_depth_time_png(
+    values: Sequence[float],
+    value_label: str,
     depth_m: Sequence[float],
-    scale: PlotAxisScale,
+    time_scale: PlotAxisScale,
+    depth_scale: PlotAxisScale,
     width_in: float,
     height_in: float,
     cycles: Optional[List[CycleSegment]] = None,
     single_color: Optional[str] = None,
-    highlight_last_n_cycles: Optional[int] = None,
-    highlight_color: str = "#ff0000",
-    linewidth: float = 1.3,
+    linewidth: float = 1.0,
+    depth_linewidth: float = 1.0,
 ) -> bytes:
-    """Depth (inverted y-axis) vs data record number.
+    """Resistance vs Time with Depth vs Time beneath it on a shared time
+    axis (the client's Uniplot-style layout), one full-width page image.
 
-    Record number (0, 1, 2, ...) rather than elapsed time is used for the
-    x-axis: this plot's purpose is to let the engineer visually inspect the
-    encoder trace for slip, dropout, or non-physical reversals, and the raw
-    .cdf timestamp column only has whole-second resolution while the logger
-    samples much faster -- deriving evenly-spaced sub-second times from it
-    is inherently an approximation and, when the source timestamps have a
-    hiccup, can visually distort the very trace this plot exists to check.
-    Record number has no such ambiguity: it's exactly what was recorded.
-    Uses the same cycle colour scheme as the resistance plots."""
-    record_idx = list(range(len(depth_m)))
-    fig, ax = plt.subplots(figsize=(width_in, height_in), dpi=220)
-    fig.patch.set_facecolor("white")
-    plot_series_by_cycle(
-        ax, record_idx, depth_m, cycles or [],
-        linewidth=linewidth, show_legend=True,
-        legend_kwargs=dict(fontsize=6.5, loc="best", framealpha=0.92),
-        single_color=single_color,
-        highlight_last_n_cycles=highlight_last_n_cycles,
-        highlight_color=highlight_color,
+    ``time_scale``: X limits apply to both panels, Y limits to the
+    resistance panel. ``depth_scale``: only its Y limits are used (the
+    depth panel's X is the shared time axis). Elapsed time spreads the
+    whole-second .cdf timestamps evenly across each second's samples (see
+    :func:`tbr_calc.compute_elapsed_seconds`)."""
+    fig, (ax_top, ax_depth) = plt.subplots(
+        2, 1, sharex=True, figsize=(width_in, height_in), dpi=220,
+        gridspec_kw=dict(height_ratios=[3, 2]), layout="constrained",
     )
-    ax.set_xlabel("Data Record #")
-    ax.set_ylabel("Depth (m)")
-    ax.set_title("Depth vs Data Record", fontsize=10.5, pad=8)
-    ax.yaxis.set_major_locator(MultipleLocator(DEPTH_TICK_STEP_M))
-    _style_axes(ax)
-
-    if not scale.x_auto and scale.x_min is not None and scale.x_max is not None:
-        ax.set_xlim(scale.x_min, scale.x_max)
-    if not scale.y_auto and scale.y_min is not None and scale.y_max is not None:
-        # y-axis is inverted for depth; honour the literal min/max requested,
-        # then re-apply inversion ordering (same convention as the
-        # resistance-vs-depth plot).
-        lo, hi = sorted((scale.y_min, scale.y_max))
-        ax.set_ylim(hi, lo)
+    fig.get_layout_engine().set(h_pad=0.06, hspace=0.04)
+    fig.patch.set_facecolor("white")
+    plot_time_depth_stack(
+        ax_top, ax_depth, elapsed_s, values, depth_m, cycles or [],
+        value_label, single_color=single_color, linewidth=linewidth,
+        depth_linewidth=depth_linewidth,
+        legend_kwargs=dict(fontsize=6.5, loc="upper right", framealpha=0.92),
+    )
+    ax_top.title.set_fontsize(10.5)
+    ax_depth.title.set_fontsize(10.5)
+    ax_depth.yaxis.set_major_locator(MultipleLocator(DEPTH_TICK_STEP_M))
+    _style_axes(ax_top)
+    _style_axes(ax_depth)
+    if not time_scale.x_auto and time_scale.x_min is not None and time_scale.x_max is not None:
+        ax_depth.set_xlim(time_scale.x_min, time_scale.x_max)
+    if not time_scale.y_auto and time_scale.y_min is not None and time_scale.y_max is not None:
+        ax_top.set_ylim(time_scale.y_min, time_scale.y_max)
+    if not depth_scale.y_auto and depth_scale.y_min is not None and depth_scale.y_max is not None:
+        lo, hi = sorted((depth_scale.y_min, depth_scale.y_max))
+        ax_depth.set_ylim(hi, lo)
     else:
-        ax.invert_yaxis()
-
-    fig.tight_layout()
+        ax_depth.invert_yaxis()
     buf = io.BytesIO()
     fig.savefig(buf, format="png")
     plt.close(fig)
@@ -435,10 +393,10 @@ def build_pdf(
     single_color: Optional[str] = None,
     highlight_last_n_cycles: Optional[int] = None,
     highlight_color: str = "#ff0000",
-    depth_linewidth: float = 1.3,
-    initial_su_linewidth: float = 1.3,
-    time_linewidth: float = 1.3,
-    qa_linewidth: float = 1.3,
+    depth_linewidth: float = 1.0,
+    initial_su_linewidth: float = 1.0,
+    time_linewidth: float = 1.0,
+    qa_linewidth: float = 1.0,
 ) -> None:
     """Build the landscape mini T-bar report PDF at ``output_path``.
 
@@ -448,8 +406,8 @@ def build_pdf(
               and the withdrawal immediately after it, cut off before the
               first remolding cycle, so the intact/peak Su is easy to read
               in isolation.
-      Page 2: (qn,T-bar or Su) vs Time, alongside Depth vs Data Record (the
-              encoder QA plot).
+      Page 2: (qn,T-bar or Su) vs Time with Depth vs Time beneath it on the
+              same time axis, full page width.
 
     ``resistance_series`` is whichever series the GUI currently has
     selected for plotting (qn,T-bar or Su); ``metadata.resistance_label``
@@ -468,9 +426,10 @@ def build_pdf(
     only the last N remolding cycles
     redrawn on top in ``highlight_color`` for at-a-glance peak/remolded
     comparison; the other plots stay a solid ``single_color`` trace.
-    ``qa_scale`` sets the axis limits for the Depth vs Data Record QA plot
-    (defaults to fully automatic if omitted). ``depth_linewidth``,
-    ``initial_su_linewidth``, ``time_linewidth`` and ``qa_linewidth`` set
+    ``qa_scale`` sets the depth (Y) limits of the Depth vs Time panel
+    (its X is the shared time axis; automatic if omitted).
+    ``depth_linewidth``, ``initial_su_linewidth``, ``time_linewidth`` and
+    ``qa_linewidth`` (the Depth vs Time panel) set
     each plot's trace width independently, so a busy high-cycle-count test
     can be thinned out for readability. The PDF is a fixed lab record: all
     metadata is drawn as plain text, not editable form fields.
@@ -515,32 +474,17 @@ def build_pdf(
     _draw_footer(c, layout, generated, "Page 1 of 2")
     c.showPage()
 
-    # ====================================================================
-    # Page 2: Resistance vs Time, and Depth Encoder QA
-    # The QA plot lets the engineer check the depth-vs-record-number
-    # encoder trace for slip, dropout, or non-physical reversals.
-    # ====================================================================
+    # ---- Page 2: resistance vs time with depth vs time beneath ----------
     _draw_header_band(c, layout, REPORT_TITLE_CYCLIC)
-    qa_plot_h = _draw_compact_card(c, layout) - layout.plots_bottom
-
-    time_png = _render_resistance_time_png(
-        elapsed_s, resistance_series, metadata.resistance_label, time_scale,
-        width_in=layout.plot_w / 72.0, height_in=qa_plot_h / 72.0, cycles=cycles,
-        single_color=single_color,
-        linewidth=time_linewidth,
+    stack_h = _draw_compact_card(c, layout) - layout.plots_bottom
+    stack_png = _render_time_stack_png(
+        elapsed_s, resistance_series, metadata.resistance_label, depth_m,
+        time_scale, qa_scale, width_in=layout.full_w / 72.0,
+        height_in=stack_h / 72.0, cycles=cycles, single_color=single_color,
+        linewidth=time_linewidth, depth_linewidth=qa_linewidth,
     )
-    qa_png = _render_depth_time_png(
-        depth_m, qa_scale,
-        width_in=layout.plot_w / 72.0,
-        height_in=qa_plot_h / 72.0,
-        cycles=cycles,
-        single_color=single_color,
-        linewidth=qa_linewidth,
-    )
-    _draw_plot_pair(
-        c, ImageReader(io.BytesIO(time_png)), ImageReader(io.BytesIO(qa_png)),
-        layout.margin, layout.plots_bottom, layout.plot_w, qa_plot_h,
-    )
+    _draw_single_plot(c, ImageReader(io.BytesIO(stack_png)), layout.margin,
+                      layout.plots_bottom, layout.full_w, stack_h)
     _draw_footer(c, layout, generated, "Page 2 of 2")
     c.showPage()
     c.save()
@@ -746,9 +690,9 @@ def build_combined_pdf(
     single_color: Optional[str] = None,
     highlight_last_n_cycles: Optional[int] = None,
     highlight_color: str = "#ff0000",
-    depth_linewidth: float = 1.3,
-    time_linewidth: float = 1.3,
-    qa_linewidth: float = 1.3,
+    depth_linewidth: float = 1.0,
+    time_linewidth: float = 1.0,
+    qa_linewidth: float = 1.0,
 ) -> None:
     """Three-page "Static and Cyclic T-bar Test Report", laid out as the
     client requested:
@@ -756,13 +700,16 @@ def build_combined_pdf(
       Page 1: static + cyclic together -- qn,T-bar vs Depth and Su vs Depth
               (static green, cyclic blue, final N cycles in the highlight
               colour), under the full metadata card.
-      Page 2: cyclic test -- qn,T-bar vs Time and Su vs Time.
-      Page 3: cyclic test -- Depth vs Data Record (encoder QA), full width.
+      Page 2: cyclic test -- qn,T-bar vs Time, Depth vs Time beneath it.
+      Page 3: cyclic test -- Su vs Time, Depth vs Time beneath it.
+      (Each full page width, on a shared time axis, so 25+ cycles are not
+      squashed.)
 
     Both series are plotted regardless of the qn,T-bar / Su choice in the
     app, so ``metadata.resistance_label`` is not used here. ``time_scale``
-    applies its X (time) limits to both page-2 plots; its Y limits are
-    ignored since the two plots have different units.
+    applies its X (time) limits to pages 2 and 3; its Y limits are ignored
+    since the two pages have different units. ``qa_scale`` sets the Depth
+    vs Time panels' depth (Y) limits.
     """
     if qa_scale is None:
         qa_scale = PlotAxisScale()
@@ -799,39 +746,23 @@ def build_combined_pdf(
     _draw_footer(c, layout, generated, f"Page 1 of {total}")
     c.showPage()
 
-    # ---- Page 2: cyclic qn,T-bar and Su vs time ---------------------------
-    _draw_header_band(c, layout, title)
-    plot_h = _draw_compact_card(c, layout) - layout.plots_bottom
+    # ---- Pages 2 and 3: cyclic qn,T-bar / Su vs time, depth beneath ------
     x_only = PlotAxisScale(x_auto=time_scale.x_auto, x_min=time_scale.x_min,
                            x_max=time_scale.x_max)
-    qn_time_png = _render_resistance_time_png(
-        cyclic.elapsed_s, cyclic.qnt_mpa, "qn,T-bar (MPa)", x_only,
-        width_in=w_in, height_in=plot_h / 72.0, cycles=cyclic.cycles,
-        single_color=single_color, linewidth=time_linewidth,
-    )
-    su_time_png = _render_resistance_time_png(
-        cyclic.elapsed_s, cyclic.su_kpa, "Undrained Shear Strength, Su (kPa)",
-        x_only, width_in=w_in, height_in=plot_h / 72.0, cycles=cyclic.cycles,
-        single_color=single_color, linewidth=time_linewidth,
-    )
-    _draw_plot_pair(
-        c, ImageReader(io.BytesIO(qn_time_png)), ImageReader(io.BytesIO(su_time_png)),
-        layout.margin, layout.plots_bottom, layout.plot_w, plot_h,
-    )
-    _draw_footer(c, layout, generated, f"Page 2 of {total}")
-    c.showPage()
-
-    # ---- Page 3: cyclic depth vs data record (full width) -----------------
-    _draw_header_band(c, layout, title)
-    plot_h = _draw_compact_card(c, layout) - layout.plots_bottom
-    qa_png = _render_depth_time_png(
-        cyclic.depth_m, qa_scale,
-        width_in=layout.full_w / 72.0, height_in=plot_h / 72.0,
-        cycles=cyclic.cycles, single_color=single_color,
-        linewidth=qa_linewidth,
-    )
-    _draw_single_plot(c, ImageReader(io.BytesIO(qa_png)), layout.margin,
-                      layout.plots_bottom, layout.full_w, plot_h)
-    _draw_footer(c, layout, generated, f"Page 3 of {total}")
-    c.showPage()
+    for page, (values, label) in enumerate((
+        (cyclic.qnt_mpa, "qn,T-bar (MPa)"),
+        (cyclic.su_kpa, "Undrained Shear Strength, Su (kPa)"),
+    ), start=2):
+        _draw_header_band(c, layout, title)
+        stack_h = _draw_compact_card(c, layout) - layout.plots_bottom
+        stack_png = _render_time_stack_png(
+            cyclic.elapsed_s, values, label, cyclic.depth_m, x_only, qa_scale,
+            width_in=layout.full_w / 72.0, height_in=stack_h / 72.0,
+            cycles=cyclic.cycles, single_color=single_color,
+            linewidth=time_linewidth, depth_linewidth=qa_linewidth,
+        )
+        _draw_single_plot(c, ImageReader(io.BytesIO(stack_png)), layout.margin,
+                          layout.plots_bottom, layout.full_w, stack_h)
+        _draw_footer(c, layout, generated, f"Page {page} of {total}")
+        c.showPage()
     c.save()
