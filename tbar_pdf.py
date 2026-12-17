@@ -83,8 +83,9 @@ class ReportMetadata:
     location_id: str = ""
     test_date: str = ""
     operator: str = ""
-    # Box core recovery, typed by the processor (free text, e.g. "32 cm").
-    box_core_recovery: str = ""
+    # Box core recovery in metres, typed by the processor (None = not given).
+    # Printed as e.g. "0.40 m".
+    box_core_recovery_m: Optional[float] = None
     cone_id: str = ""
     unit_weight_kn_m3: str = ""
     nk_factor: str = ""
@@ -565,7 +566,9 @@ def _draw_full_card(c: pdfcanvas.Canvas, layout: _PageLayout) -> float:
     row2_y = row1_y - _ROW_GAP
     row2 = [
         (0, "Cone ID", md.cone_id, 60),
-        (75, "Box Core Recovery", md.box_core_recovery, 90),
+        (75, "Box Core Recovery",
+         f"{md.box_core_recovery_m:.2f} m" if md.box_core_recovery_m is not None else "",
+         90),
         (180, "Unit Weight (kN/m³)", md.unit_weight_kn_m3, 82),
         (277, "Nk Factor", md.nk_factor, 50),
     ]

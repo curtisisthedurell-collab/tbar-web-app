@@ -50,7 +50,7 @@ cycles, with the final withdrawal cut where it leaves the cycling zone.
 | **Excel** | Raw Data, Metadata & Calibration, Derived Data, Formula Reference | adds Static Raw Data and Static Derived Data |
 
 The PDF title card records the **Depth Datum** (mudline / trim used), the
-**Smoothing** applied and the **Box Core Recovery** typed by the processor
+**Smoothing** applied and the **Box Core Recovery** typed by the processor, in metres (e.g. 0.40 m)
 (also saved in the workbook). In the workbook every derived column is a live Excel
 formula: depth references a Depth Datum cell (`B17`, plus `B24` for the
 static test), smoothed columns are `AVERAGE()` formulas over each sample's

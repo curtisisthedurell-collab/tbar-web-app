@@ -218,7 +218,8 @@ def _build_metadata_calibration_sheet(
     _label_value(ws, "A9", "Comments", metadata.comments)
     assert ws["A9"].row == 9
     _label_value(ws, "A10", "Smoothing (qn,T-bar / Su)", metadata.smoothing or "None")
-    _label_value(ws, "A11", "Box Core Recovery", metadata.box_core_recovery)
+    _label_value(ws, "A11", "Box Core Recovery (m)", metadata.box_core_recovery_m)
+    ws["B11"].number_format = "0.00"
     prefix = "Cyclic " if static_calibration is not None else ""
 
     _section_heading(ws, "A12", "Calibration / Geometry", span=2)

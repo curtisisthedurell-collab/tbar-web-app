@@ -230,6 +230,16 @@ def check_app_session_flows() -> None:
         assert at.session_state["smooth_on"] is True
         assert at.session_state["trace_color_mode"] == "Single colour"
 
+        # Box core recovery is in metres: "0.40" or "0.40 m" accepted,
+        # "32 cm" rejected, a cm-sized number warned about, blank allowed.
+        for txt in ("0.40", "0.40 m"):
+            at.text_input(key="md_recovery").input(txt).run(); ok(at)
+        at.text_input(key="md_recovery").input("32 cm").run()
+        assert "metres" in " ".join(e.value for e in at.error)
+        at.text_input(key="md_recovery").input("40").run(); ok(at)
+        assert "centimetres" in " ".join(w.value for w in at.warning)
+        at.text_input(key="md_recovery").input("").run(); ok(at)
+
         # Invalid calibration entries stop with a clear error, no fallback.
         for key, bad, expect in [
             ("cal_nk", "10,5", "plain number"), ("cal_nk", "", "empty"),

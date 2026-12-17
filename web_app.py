@@ -264,7 +264,6 @@ def read_report_metadata(
         location_id=g("md_location"),
         test_date=g("md_date"),
         operator=g("md_operator"),
-        box_core_recovery=g("md_recovery"),
         cone_id=g("cal_cone_id"),
         unit_weight_kn_m3=g("cal_unit_weight"),
         nk_factor=g("cal_nk"),
@@ -769,10 +768,11 @@ with form_left:
     st.text_input("Location ID", key="md_location")
     st.text_input("Test Date", key="md_date")
     st.text_input("Operator", key="md_operator")
-    st.text_input("Box Core Recovery", key="md_recovery",
-                  placeholder="e.g. 32 cm",
-                  help="Typed by the processor (not in the .cdf file). "
-                       "Printed on the PDF and saved in the Excel workbook.")
+    st.text_input("Box Core Recovery (m)", key="md_recovery",
+                  placeholder="e.g. 0.40",
+                  help="In metres, typed by the processor (not in the .cdf "
+                       "file). Optional. Printed on the PDF as e.g. 0.40 m "
+                       "and saved in the Excel workbook.")
 with form_right:
     st.markdown("**Geometry & analysis** *(pre-filled from file header, editable)*")
     r1a, r1b = st.columns(2)
@@ -796,6 +796,21 @@ if calibration is None:
         + "\n".join(f"- {e}" for e in _cal_errors)
     )
     st.stop()
+# Box core recovery: optional, in metres ("0.40" or "0.40 m").
+_rec_raw = str(st.session_state.get("md_recovery", "") or "").strip()
+_rec_txt = re.sub(r"\s*m$", "", _rec_raw, flags=re.IGNORECASE)
+recovery_m = _to_float(_rec_txt) if _rec_raw else None
+if _rec_raw and (recovery_m is None or recovery_m < 0):
+    st.error(
+        f"**Box Core Recovery** must be a length in metres, e.g. 0.40 "
+        f"(got “{_rec_raw}”). Leave it blank if not known."
+    )
+    st.stop()
+if recovery_m is not None and recovery_m > 2:
+    st.warning(
+        f"Box Core Recovery is {recovery_m:g} m — is that in centimetres? "
+        "The field is in metres (e.g. 0.40)."
+    )
 if trim is not None:
     calibration.depth_datum_m = trim.mudline_pen_m
 if st.session_state.get("smooth_on"):
@@ -914,6 +929,7 @@ metadata = read_report_metadata(res_label, _company_logo, _client_logo)
 # Print the numbers actually used, not the raw text typed into the form.
 metadata.unit_weight_kn_m3 = f"{calibration.unit_weight_kn_m3:g}"
 metadata.nk_factor = f"{calibration.nk_factor:g}"
+metadata.box_core_recovery_m = recovery_m
 if trim is not None and static_series is not None:
     _c_cm = f"{trim.mudline_pen_m * 100:g}"
     _s_cm = f"{static_trim.mudline_pen_m * 100:g}" if static_trim is not None else None
