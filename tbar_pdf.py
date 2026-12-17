@@ -81,6 +81,8 @@ class ReportMetadata:
     location_id: str = ""
     test_date: str = ""
     operator: str = ""
+    # Box core recovery, typed by the processor (free text, e.g. "32 cm").
+    box_core_recovery: str = ""
     cone_id: str = ""
     unit_weight_kn_m3: str = ""
     nk_factor: str = ""
@@ -614,15 +616,17 @@ def _draw_full_card(c: pdfcanvas.Canvas, layout: _PageLayout) -> float:
         _draw_label(c, margin + dx, row1_y + _LABEL_OFFSET, label)
         _draw_value(c, margin + dx, row1_y, value, width)
 
-    # Row 2: Cone ID | Unit Weight | Nk Factor | Depth Datum | Smoothing
+    # Row 2: Cone ID | Box Core Recovery | Unit Weight | Nk Factor |
+    #        Depth Datum | Smoothing
     row2_y = row1_y - _ROW_GAP
     row2 = [
-        (0, "Cone ID", md.cone_id, 75),
-        (105, "Unit Weight (kN/m³)", md.unit_weight_kn_m3, 75),
-        (255, "Nk Factor", md.nk_factor, 60),
+        (0, "Cone ID", md.cone_id, 60),
+        (75, "Box Core Recovery", md.box_core_recovery, 90),
+        (180, "Unit Weight (kN/m³)", md.unit_weight_kn_m3, 82),
+        (277, "Nk Factor", md.nk_factor, 50),
     ]
     if md.depth_datum:
-        row2.append((345, "Depth Datum", md.depth_datum, 300))
+        row2.append((342, "Depth Datum", md.depth_datum, 305))
     if md.smoothing:
         row2.append((665, "Smoothing", md.smoothing, 88))
     for dx, label, value, width in row2:

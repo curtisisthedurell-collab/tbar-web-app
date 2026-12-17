@@ -162,6 +162,7 @@ def seed_form_defaults(dataset, base_cal: CalibrationSettings) -> None:
         "md_location": dataset.header_get("Location", default=""),
         "md_date": date_str,
         "md_operator": dataset.header_get("Operator", default=""),
+        "md_recovery": "",
         "md_comments": "",
         "cal_tip_area": f"{base_cal.tip_area_mm2:g}",
         "cal_cone_id": dataset.header_get(
@@ -261,6 +262,7 @@ def read_report_metadata(
         location_id=g("md_location"),
         test_date=g("md_date"),
         operator=g("md_operator"),
+        box_core_recovery=g("md_recovery"),
         cone_id=g("cal_cone_id"),
         unit_weight_kn_m3=g("cal_unit_weight"),
         nk_factor=g("cal_nk"),
@@ -737,6 +739,10 @@ with form_left:
     st.text_input("Location ID", key="md_location")
     st.text_input("Test Date", key="md_date")
     st.text_input("Operator", key="md_operator")
+    st.text_input("Box Core Recovery", key="md_recovery",
+                  placeholder="e.g. 32 cm",
+                  help="Typed by the processor (not in the .cdf file). "
+                       "Printed on the PDF and saved in the Excel workbook.")
 with form_right:
     st.markdown("**Geometry & analysis** *(pre-filled from file header, editable)*")
     r1a, r1b = st.columns(2)

@@ -610,7 +610,7 @@ def check_combined_pdf():
     md = ReportMetadata(
         location_id="Bonaccia NW - Clara SE", cone_id="T057",
         depth_datum="Mudline at 10 cm (air gap trimmed, both tests)",
-        smoothing="None",
+        smoothing="None", box_core_recovery="32 cm",
     )
     buf = io.BytesIO()
     build_combined_pdf(buf, md, trimmed_series(CYCLIC_FILE),
@@ -626,7 +626,9 @@ def check_combined_pdf():
         assert REPORT_TITLE_COMBINED in text, (i, text[:200])
         assert f"Page {i} of 3" in text
         assert not list(page.widgets())
-    assert "Mudline at 10 cm" in doc[0].get_text()
+    page1 = doc[0].get_text()
+    assert "Mudline at 10 cm" in page1
+    assert "BOX CORE RECOVERY" in page1 and "32 cm" in page1, page1[:400]
     print("[OK] combined pdf: 3 pages, 'STATIC AND CYCLIC' title, 2/2/1 plots, "
           "no form fields")
 
@@ -654,6 +656,7 @@ def check_combined_excel():
     c_ds, c_cal, c_series = prep(CYCLIC_FILE)
     s_ds, s_cal, s_series = prep(SAMPLE_FILE)
     md = ReportMetadata(source_filename="cyclic.cdf", static_source_filename="static.cdf",
+                        box_core_recovery="0.32 m",
                         depth_datum="Mudline at 10 cm (cyclic)",
                         static_depth_datum="Mudline at 10 cm (static)")
     buf = io.BytesIO()
@@ -663,7 +666,8 @@ def check_combined_excel():
                              STATIC_DERIVED_SHEET, "Formula Reference"], wb.sheetnames
 
     calc = wb[CALC_SHEET]
-    assert calc["B11"].value == "static.cdf"
+    assert calc["B25"].value == "static.cdf"
+    assert calc["A11"].value == "Box Core Recovery" and calc["B11"].value == "0.32 m"
     assert approx(calc[CAL_STATIC_DEPTH_DATUM_CELL].value, 0.10)
     assert wb[STATIC_RAW_SHEET]["B10"].value == "Mudline at 10 cm (static)"
 

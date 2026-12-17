@@ -218,9 +218,7 @@ def _build_metadata_calibration_sheet(
     _label_value(ws, "A9", "Comments", metadata.comments)
     assert ws["A9"].row == 9
     _label_value(ws, "A10", "Smoothing (qn,T-bar / Su)", metadata.smoothing or "None")
-    if static_calibration is not None:
-        _label_value(ws, "A11", "Static Test Source Filename",
-                     metadata.static_source_filename)
+    _label_value(ws, "A11", "Box Core Recovery", metadata.box_core_recovery)
     prefix = "Cyclic " if static_calibration is not None else ""
 
     _section_heading(ws, "A12", "Calibration / Geometry", span=2)
@@ -263,6 +261,8 @@ def _build_metadata_calibration_sheet(
         else:
             _label_value(ws, "A24", "Static Depth Datum — first sample Pen (m)",
                          f"='{STATIC_RAW_SHEET}'!$C${RAW_TABLE_FIRST_DATA_ROW}")
+        _label_value(ws, "A25", "Static Test Source Filename",
+                     metadata.static_source_filename)
 
     _autosize_columns(ws, {"A": 46, "B": 26})
 
